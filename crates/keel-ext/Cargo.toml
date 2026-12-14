@@ -1,0 +1,27 @@
+[package]
+name = "keel-ext"
+description = "Extensions loaded by keel: CLAUDE.md and AGENTS.md, skills, commands, agents, settings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+keel-core.workspace = true
+globset.workspace = true
+ignore.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+tracing.workspace = true
+yaml-rust2.workspace = true
+
+[dev-dependencies]
+keel-core = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

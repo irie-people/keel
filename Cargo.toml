@@ -1,0 +1,101 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Every external crate the workspace may use is declared here, pinned to its
+# newest release that was at least two weeks old on 2026-12-09 (the owner's
+# rule; tools/dep_age.py picked them, tools/lock_age.py checks Cargo.lock). Members take them with `name.workspace = true`. Do not add, bump or
+# re-feature a dependency without the lead: Cargo.lock is shared and audited.
+[workspace.dependencies]
+keel-core = { path = "crates/keel-core" }
+keel-anthropic = { path = "crates/keel-anthropic" }
+keel-openai = { path = "crates/keel-openai" }
+keel-tools = { path = "crates/keel-tools" }
+keel-exec = { path = "crates/keel-exec" }
+keel-agent = { path = "crates/keel-agent" }
+keel-context = { path = "crates/keel-context" }
+keel-store = { path = "crates/keel-store" }
+keel-policy = { path = "crates/keel-policy" }
+keel-ext = { path = "crates/keel-ext" }
+keel-mcp = { path = "crates/keel-mcp" }
+keel-swarm = { path = "crates/keel-swarm" }
+keel-tui = { path = "crates/keel-tui" }
+
+anyhow = "=1.0.105"
+async-stream = "=0.3.6"
+async-trait = "=0.1.92"
+axum = { version = "=0.8.9", features = ["ws"] }
+base64 = "=0.23.1"
+bytes = "=1.12.2"
+clap = { version = "=4.6.10", features = ["derive", "env", "wrap_help"] }
+crossterm = { version = "=0.29.0", features = ["event-stream"] }
+dirs = "=7.0.0"
+futures = "=0.3.34"
+globset = "=0.4.22"
+grep-matcher = "=0.1.10"
+grep-regex = "=0.1.15"
+grep-searcher = "=0.1.18"
+hex = "=0.4.3"
+htmd = "=0.6.1"
+http = "=1.5.0"
+ignore = "=0.4.35"
+jiff = { version = "=1.0.3", features = ["serde"] }
+libc = "=0.2.191"
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
+pulldown-cmark = { version = "=0.13.6", default-features = false }
+ratatui = "=0.30.2"
+regex = "=1.13.2"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2", "charset"] }
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std", "tls12"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.11.1"
+shlex = "=2.0.1"
+similar = { version = "=3.2.1", features = ["inline"] }
+strip-ansi-escapes = "=0.2.1"
+syntect = { version = "=5.3.0", default-features = false, features = ["default-fancy"] }
+tempfile = "=3.27.0"
+textwrap = "=0.16.4"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.1", features = ["full"] }
+tokio-stream = { version = "=0.1.19", features = ["sync", "io-util"] }
+tokio-util = { version = "=0.7.20", features = ["rt", "codec", "io"] }
+toml = "=1.2.3"
+tower = { version = "=0.5.3", features = ["util"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
+unicode-segmentation = "=1.13.3"
+unicode-width = "=0.2.3"
+url = "=2.5.9"
+uuid = { version = "=1.29.3", features = ["v7", "serde"] }
+yaml-rust2 = "=0.13.2"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.cargo]
+# The crates of docs/HANDOFF.md §4 declare their dependencies before their code
+# is written, so that Cargo.lock is complete and tools/lock_age.py can check it
+# all. Drop this line when the last stub is written.
+unused_dependencies = "allow"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+# The rule of docs/HANDOFF.md §5: no unwrap or expect outside tests. clippy.toml
+# lets tests keep them. The gates run clippy with -D warnings, so these fail a check.
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

@@ -1,0 +1,4 @@
+# Known exceptions to the two-week rule, one a line: NAME VERSION  # why.
+# tools/lock_age.py reports these and does not count them. Add one only when
+# no older release can be used, and say why.
+pin-project-lite 0.2.19  # every older 0.2.x but 0.2.6 (2021) is yanked, and tokio needs a newer one

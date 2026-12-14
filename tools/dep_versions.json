@@ -1,0 +1,474 @@
+{
+ "tokio": {
+  "version": "1.54.1",
+  "date": "2026-10-21",
+  "license": "MIT",
+  "newest": "1.54.1",
+  "repo": "https://github.com/tokio-rs/tokio",
+  "desc": "An event-driven, non-blocking I/O platform for writing asynchronous I/O\nbacked application"
+ },
+ "tokio-util": {
+  "version": "0.7.20",
+  "date": "2026-10-09",
+  "license": "MIT",
+  "newest": "0.7.20",
+  "repo": "https://github.com/tokio-rs/tokio",
+  "desc": "Additional utilities for working with Tokio."
+ },
+ "tokio-stream": {
+  "version": "0.1.19",
+  "date": "2026-07-22",
+  "license": "MIT",
+  "newest": "0.1.19",
+  "repo": "https://github.com/tokio-rs/tokio",
+  "desc": "Utilities to work with `Stream` and `tokio`."
+ },
+ "futures": {
+  "version": "0.3.34",
+  "date": "2026-08-11",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.3.34",
+  "repo": "https://github.com/rust-lang/futures-rs",
+  "desc": "An implementation of futures and streams featuring zero allocations,\ncomposability, and it"
+ },
+ "async-trait": {
+  "version": "0.1.92",
+  "date": "2026-08-08",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.1.92",
+  "repo": "https://github.com/dtolnay/async-trait",
+  "desc": "Type erasure for async trait methods"
+ },
+ "async-stream": {
+  "version": "0.3.6",
+  "date": "2024-10-01",
+  "license": "MIT",
+  "newest": "0.3.6",
+  "repo": "https://github.com/tokio-rs/async-stream",
+  "desc": "Asynchronous streams using async & await notation"
+ },
+ "serde": {
+  "version": "1.0.228",
+  "date": "2025-09-27",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.0.230",
+  "repo": "https://github.com/serde-rs/serde",
+  "desc": "A generic serialization/deserialization framework"
+ },
+ "serde_json": {
+  "version": "1.0.154",
+  "date": "2026-10-11",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.0.157",
+  "repo": "https://github.com/serde-rs/json",
+  "desc": "A JSON serialization file format"
+ },
+ "thiserror": {
+  "version": "2.0.21",
+  "date": "2026-09-23",
+  "license": "MIT OR Apache-2.0",
+  "newest": "2.0.21",
+  "repo": "https://github.com/dtolnay/thiserror",
+  "desc": "derive(Error)"
+ },
+ "anyhow": {
+  "version": "1.0.105",
+  "date": "2026-11-23",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.0.105",
+  "repo": "https://github.com/dtolnay/anyhow",
+  "desc": "Flexible concrete Error type built on std::error::Error"
+ },
+ "tracing": {
+  "version": "0.1.44",
+  "date": "2025-12-18",
+  "license": "MIT",
+  "newest": "0.1.44",
+  "repo": "https://github.com/tokio-rs/tracing",
+  "desc": "Application-level tracing for Rust."
+ },
+ "tracing-subscriber": {
+  "version": "0.3.23",
+  "date": "2026-03-13",
+  "license": "MIT",
+  "newest": "0.3.23",
+  "repo": "https://github.com/tokio-rs/tracing",
+  "desc": "Utilities for implementing and composing `tracing` subscribers."
+ },
+ "uuid": {
+  "version": "1.29.3",
+  "date": "2026-11-17",
+  "license": "Apache-2.0 OR MIT",
+  "newest": "1.29.3",
+  "repo": "https://github.com/uuid-rs/uuid",
+  "desc": "A library to generate and parse UUIDs."
+ },
+ "jiff": {
+  "version": "1.0.3",
+  "date": "2026-11-24",
+  "license": "Unlicense OR MIT",
+  "newest": "1.1.1",
+  "repo": "https://github.com/BurntSushi/jiff",
+  "desc": "A date-time library that encourages you to jump into the pit of success.\n\nThis library is "
+ },
+ "reqwest": {
+  "version": "0.13.5",
+  "date": "2026-09-08",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.13.5",
+  "repo": "https://github.com/seanmonstar/reqwest",
+  "desc": "higher level HTTP client library"
+ },
+ "rustls": {
+  "version": "0.23.46",
+  "date": "2026-10-14",
+  "license": "Apache-2.0 OR ISC OR MIT",
+  "newest": "0.23.48",
+  "repo": "https://github.com/rustls/rustls",
+  "desc": "Rustls is a modern TLS library written in Rust."
+ },
+ "toml": {
+  "version": "1.2.3",
+  "date": "2026-11-25",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.2.3+spec-1.1.0",
+  "repo": "https://github.com/toml-rs/toml",
+  "desc": "A native Rust encoder and decoder of TOML-formatted files and streams. Provides\nimplementa"
+ },
+ "clap": {
+  "version": "4.6.10",
+  "date": "2026-11-24",
+  "license": "MIT OR Apache-2.0",
+  "newest": "4.6.10",
+  "repo": "https://github.com/clap-rs/clap",
+  "desc": "A simple to use, efficient, and full-featured Command Line Argument Parser"
+ },
+ "ratatui": {
+  "version": "0.30.2",
+  "date": "2026-06-19",
+  "license": "MIT",
+  "newest": "0.30.2",
+  "repo": "https://github.com/ratatui/ratatui",
+  "desc": "A library that's all about cooking up terminal user interfaces"
+ },
+ "crossterm": {
+  "version": "0.29.0",
+  "date": "2025-04-05",
+  "license": "MIT",
+  "newest": "0.29.0",
+  "repo": "https://github.com/crossterm-rs/crossterm",
+  "desc": "A crossplatform terminal library for manipulating terminals."
+ },
+ "pulldown-cmark": {
+  "version": "0.13.6",
+  "date": "2026-10-30",
+  "license": "MIT",
+  "newest": "0.13.6",
+  "repo": "https://github.com/raphlinus/pulldown-cmark",
+  "desc": "A pull parser for CommonMark"
+ },
+ "syntect": {
+  "version": "5.3.0",
+  "date": "2025-09-27",
+  "license": "MIT",
+  "newest": "5.3.0",
+  "repo": "https://github.com/trishume/syntect",
+  "desc": "library for high quality syntax highlighting and code intelligence using Sublime Text's gr"
+ },
+ "two-face": {
+  "version": "0.5.2",
+  "date": "2026-08-07",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.5.3+bat-0.27.0",
+  "repo": "https://codeberg.org/CosmicHarper/two-face",
+  "desc": "Extra syntax and theme definitions for syntect"
+ },
+ "similar": {
+  "version": "3.2.1",
+  "date": "2026-10-24",
+  "license": "Apache-2.0",
+  "newest": "3.2.1",
+  "repo": "https://github.com/mitsuhiko/similar",
+  "desc": "A diff library for Rust"
+ },
+ "unicode-width": {
+  "version": "0.2.3",
+  "date": "2026-10-28",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.2.3",
+  "repo": "https://github.com/unicode-rs/unicode-width",
+  "desc": "Determine displayed width of `char` and `str` types\naccording to Unicode Standard Annex #1"
+ },
+ "unicode-segmentation": {
+  "version": "1.13.3",
+  "date": "2026-06-01",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.14.0",
+  "repo": "https://github.com/unicode-rs/unicode-segmentation",
+  "desc": "This crate provides Grapheme Cluster, Word and Sentence boundaries\naccording to Unicode St"
+ },
+ "textwrap": {
+  "version": "0.16.4",
+  "date": "2026-09-13",
+  "license": "MIT",
+  "newest": "0.16.4",
+  "repo": "https://github.com/mgeisler/textwrap",
+  "desc": "Library for word wrapping, indenting, and dedenting strings. Has optional support for Unic"
+ },
+ "ignore": {
+  "version": "0.4.35",
+  "date": "2026-11-22",
+  "license": "Unlicense OR MIT",
+  "newest": "0.4.35",
+  "repo": "https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore",
+  "desc": "A fast library for efficiently matching ignore files such as `.gitignore`\nagainst file pat"
+ },
+ "globset": {
+  "version": "0.4.22",
+  "date": "2026-11-22",
+  "license": "Unlicense OR MIT",
+  "newest": "0.4.22",
+  "repo": "https://github.com/BurntSushi/ripgrep/tree/master/crates/globset",
+  "desc": "Cross platform single glob and glob set matching. Glob set matching is the\nprocess of matc"
+ },
+ "grep-searcher": {
+  "version": "0.1.18",
+  "date": "2026-11-22",
+  "license": "Unlicense OR MIT",
+  "newest": "0.1.18",
+  "repo": "https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher",
+  "desc": "Fast line oriented regex searching as a library."
+ },
+ "grep-regex": {
+  "version": "0.1.15",
+  "date": "2026-11-22",
+  "license": "Unlicense OR MIT",
+  "newest": "0.1.15",
+  "repo": "https://github.com/BurntSushi/ripgrep/tree/master/crates/regex",
+  "desc": "Use Rust's regex library with the 'grep' crate."
+ },
+ "grep-matcher": {
+  "version": "0.1.10",
+  "date": "2026-11-22",
+  "license": "Unlicense OR MIT",
+  "newest": "0.1.10",
+  "repo": "https://github.com/BurntSushi/ripgrep/tree/master/crates/matcher",
+  "desc": "A trait for regular expressions, with a focus on line oriented search."
+ },
+ "regex": {
+  "version": "1.13.2",
+  "date": "2026-11-18",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.13.2",
+  "repo": "https://github.com/rust-lang/regex",
+  "desc": "An implementation of regular expressions for Rust. This implementation uses\nfinite automat"
+ },
+ "rusqlite": {
+  "version": "0.43.0",
+  "date": "2026-11-15",
+  "license": "MIT",
+  "newest": "0.43.0",
+  "repo": "https://github.com/rusqlite/rusqlite",
+  "desc": "Ergonomic wrapper for SQLite"
+ },
+ "sha2": {
+  "version": "0.11.1",
+  "date": "2026-10-12",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.11.3",
+  "repo": "https://github.com/RustCrypto/hashes",
+  "desc": "Pure Rust implementation of the SHA-2 hash function family\nincluding SHA-224, SHA-256, SHA"
+ },
+ "base64": {
+  "version": "0.23.1",
+  "date": "2026-08-04",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.23.1",
+  "repo": "https://github.com/marshallpierce/rust-base64",
+  "desc": "encodes and decodes base64 as bytes or utf8"
+ },
+ "htmd": {
+  "version": "0.6.1",
+  "date": "2026-11-24",
+  "license": "Apache-2.0",
+  "newest": "0.7.0",
+  "repo": "https://github.com/letmutex/htmd",
+  "desc": "A turndown.js inspired HTML to Markdown converter."
+ },
+ "html2text": {
+  "version": "0.17.4",
+  "date": "2026-10-18",
+  "license": "MIT",
+  "newest": "0.17.4",
+  "repo": "https://github.com/jugglerchris/rust-html2text/",
+  "desc": "Render HTML as plain text."
+ },
+ "shlex": {
+  "version": "2.0.1",
+  "date": "2026-05-17",
+  "license": "MIT OR Apache-2.0",
+  "newest": "2.0.1",
+  "repo": "https://github.com/comex/rust-shlex",
+  "desc": "Split a string into shell words, like Python's shlex."
+ },
+ "dirs": {
+  "version": "7.0.0",
+  "date": "2026-09-05",
+  "license": "MIT OR Apache-2.0",
+  "newest": "7.0.0",
+  "repo": "https://codeberg.org/dirs/dirs-rs",
+  "desc": "A tiny low-level library that provides platform-specific standard locations of directories"
+ },
+ "tempfile": {
+  "version": "3.27.0",
+  "date": "2026-03-11",
+  "license": "MIT OR Apache-2.0",
+  "newest": "3.27.0",
+  "repo": "https://github.com/Stebalien/tempfile",
+  "desc": "A library for managing temporary files and directories."
+ },
+ "axum": {
+  "version": "0.8.9",
+  "date": "2026-04-14",
+  "license": "MIT",
+  "newest": "0.8.9",
+  "repo": "https://github.com/tokio-rs/axum",
+  "desc": "HTTP routing and request handling library that focuses on ergonomics and modularity"
+ },
+ "tower": {
+  "version": "0.5.3",
+  "date": "2026-01-12",
+  "license": "MIT",
+  "newest": "0.5.3",
+  "repo": "https://github.com/tower-rs/tower",
+  "desc": "Tower is a library of modular and reusable components for building robust\nclients and serv"
+ },
+ "http": {
+  "version": "1.5.0",
+  "date": "2026-07-29",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.6.0",
+  "repo": "https://github.com/hyperium/http",
+  "desc": "A set of types for representing HTTP requests and responses."
+ },
+ "libc": {
+  "version": "0.2.191",
+  "date": "2026-10-16",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.2.191",
+  "repo": "https://github.com/rust-lang/libc",
+  "desc": "Raw FFI bindings to platform libraries like libc."
+ },
+ "strip-ansi-escapes": {
+  "version": "0.2.1",
+  "date": "2025-01-14",
+  "license": "Apache-2.0/MIT",
+  "newest": "0.2.1",
+  "repo": "https://github.com/luser/strip-ansi-escapes",
+  "desc": "Strip ANSI escape sequences from byte streams."
+ },
+ "bytes": {
+  "version": "1.12.2",
+  "date": "2026-11-17",
+  "license": "MIT",
+  "newest": "1.12.2",
+  "repo": "https://github.com/tokio-rs/bytes",
+  "desc": "Types and traits for working with bytes"
+ },
+ "url": {
+  "version": "2.5.9",
+  "date": "2026-11-20",
+  "license": "MIT OR Apache-2.0",
+  "newest": "2.5.9",
+  "repo": "https://github.com/servo/rust-url",
+  "desc": "URL library for Rust, based on the WHATWG URL Standard"
+ },
+ "proptest": {
+  "version": "1.12.0",
+  "date": "2026-10-10",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.12.0",
+  "repo": "https://github.com/proptest-rs/proptest",
+  "desc": "Hypothesis-like property-based testing and shrinking."
+ },
+ "yaml-rust2": {
+  "version": "0.13.2",
+  "date": "2026-11-21",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.13.2",
+  "repo": "https://github.com/Ethiraric/yaml-rust2",
+  "desc": "A fully YAML 1.2 compliant YAML parser"
+ },
+ "agent-client-protocol": {
+  "version": "5.6.1",
+  "date": "2026-11-25",
+  "license": "Apache-2.0",
+  "newest": "5.7.0",
+  "repo": "https://github.com/agentclientprotocol/rust-sdk",
+  "desc": "Core protocol types and traits for the Agent Client Protocol"
+ },
+ "rmcp": {
+  "version": "3.11.0",
+  "date": "2026-11-17",
+  "license": "Apache-2.0",
+  "newest": "3.13.0",
+  "repo": "https://github.com/modelcontextprotocol/rust-sdk/",
+  "desc": "Rust SDK for Model Context Protocol"
+ },
+ "hex": {
+  "version": "0.4.3",
+  "date": "2021-03-03",
+  "license": "MIT OR Apache-2.0",
+  "newest": "0.4.3",
+  "repo": "https://github.com/KokaKiwi/rust-hex",
+  "desc": "Encoding and decoding data into/from hexadecimal representation."
+ },
+ "nucleo-matcher": {
+  "version": "0.3.1",
+  "date": "2024-02-20",
+  "license": "MPL-2.0",
+  "newest": "0.3.1",
+  "repo": "https://github.com/helix-editor/nucleo",
+  "desc": "plug and play high performance fuzzy matcher"
+ },
+ "which": {
+  "version": "8.0.6",
+  "date": "2026-08-26",
+  "license": "MIT",
+  "newest": "8.0.7",
+  "repo": "https://github.com/harryfei/which-rs.git",
+  "desc": "A Rust equivalent of Unix command \"which\". Locate installed executable in cross platforms."
+ },
+ "memchr": {
+  "version": "2.8.3",
+  "date": "2026-07-08",
+  "license": "Unlicense OR MIT",
+  "newest": "2.8.4",
+  "repo": "https://github.com/BurntSushi/memchr",
+  "desc": "Provides extremely fast (uses SIMD on x86_64, aarch64 and wasm32) routines for\n1, 2 or 3 b"
+ },
+ "bstr": {
+  "version": "1.14.0",
+  "date": "2026-11-18",
+  "license": "MIT OR Apache-2.0",
+  "newest": "1.14.0",
+  "repo": "https://github.com/BurntSushi/bstr",
+  "desc": "A string type that is not required to be valid UTF-8."
+ },
+ "indexmap": {
+  "version": "2.14.2",
+  "date": "2026-09-05",
+  "license": "Apache-2.0 OR MIT",
+  "newest": "2.14.2",
+  "repo": "https://github.com/indexmap-rs/indexmap",
+  "desc": "A hash table with consistent order and fast iteration."
+ },
+ "encoding_rs": {
+  "version": "0.8.44",
+  "date": "2026-10-30",
+  "license": "(Apache-2.0 OR MIT) AND BSD-3-Clause",
+  "newest": "0.8.44",
+  "repo": "https://github.com/hsivonen/encoding_rs",
+  "desc": "A Gecko-oriented implementation of the Encoding Standard"
+ }
+}
