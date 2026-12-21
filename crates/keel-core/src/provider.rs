@@ -19,32 +19,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// What the model sees of a tool: its name, what it does and the JSON Schema
-/// of its input. Tool names follow Claude Code's (`Read`, `Bash`,
-/// `mcp__server__tool`), so a user's permission rules and hook matchers work
-/// unchanged. The `Tool` trait itself is planned for `tool.rs`
-/// (docs/HANDOFF.md §3); this type stays here, with the request it goes into.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    /// A JSON Schema object: `{"type": "object", "properties": {...}}`.
-    pub input_schema: serde_json::Value,
-}
-
-impl ToolSpec {
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        input_schema: serde_json::Value,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            description: description.into(),
-            input_schema,
-        }
-    }
-}
+pub use crate::tool::ToolSpec;
 
 /// How hard the model should think. Maps to Anthropic's `output_config.effort`
 /// and to `reasoning_effort` on OpenAI-style APIs (where `XHigh`/`Max` clamp to `high`).

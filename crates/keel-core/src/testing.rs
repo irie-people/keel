@@ -4,15 +4,23 @@
 //! `[dev-dependencies]`. Nothing here sleeps, polls or reaches the network.
 
 use crate::CancellationToken;
+use crate::event::Event;
+use crate::ids::SessionId;
 use crate::message::{ContentBlock, Message};
 use crate::money::Pricing;
+use crate::permission::{Approval, Approver, PermissionRequest};
 use crate::provider::{
     ModelInfo, ModelRequest, ModelResponse, Provider, ProviderError, ResponseStream, StopReason,
     StreamEvent, Usage,
 };
+use crate::store::{SessionMeta, SessionStore, StoreError};
+use crate::tool::{
+    AccessKind, InMemoryFileTracker, ProgressSink, Tool, ToolContext, ToolError, ToolLimits,
+    ToolOutput, ToolSpec,
+};
 use async_trait::async_trait;
-use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 
 type Scripted = Mutex<VecDeque<Result<ModelResponse, ProviderError>>>;
 
@@ -77,6 +85,44 @@ impl ScriptedProvider {
             provider: self.name.clone(),
             id: None,
         }
+    }
+
+    /// A finished response that calls `tool` with `input` (after optional
+    /// text), as this provider would answer it; the call's id is `id`.
+    pub fn tool_use_response(
+        &self,
+        text: Option<&str>,
+        id: &str,
+        tool: &str,
+        input: serde_json::Value,
+    ) -> ModelResponse {
+        let mut content = Vec::new();
+        if let Some(t) = text {
+            content.push(ContentBlock::text(t));
+        }
+        content.push(ContentBlock::ToolUse {
+            id: id.to_string(),
+            name: tool.to_string(),
+            input,
+        });
+        ModelResponse {
+            message: Message::new(crate::message::Role::Assistant, content),
+            stop: StopReason::ToolUse,
+            usage: Usage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+            },
+            model: "scripted-model".to_string(),
+            provider: self.name.clone(),
+            id: None,
+        }
+    }
+
+    /// Queue a tool call for the next answer.
+    pub fn push_tool_use(&self, id: &str, tool: &str, input: serde_json::Value) {
+        self.push(self.tool_use_response(None, id, tool, input));
     }
 
     /// Every request made so far, oldest first.
@@ -174,10 +220,16 @@ impl Provider for ScriptedProvider {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ResponseStream, ProviderError> {
+        let checked = crate::message::check_transcript(&request.messages);
         self.requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(request);
+        if let Err(why) = checked {
+            return Err(ProviderError::InvalidRequest(format!(
+                "scripted provider: the transcript breaks a rule: {why}"
+            )));
+        }
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
@@ -194,6 +246,188 @@ impl Provider for ScriptedProvider {
         let response = next?;
         let events = stream_events(&response).into_iter().map(Ok);
         Ok(Box::pin(futures::stream::iter(events)))
+    }
+}
+
+/// A session store in memory.
+#[derive(Debug, Default)]
+pub struct MemoryStore {
+    sessions: Mutex<BTreeMap<SessionId, (SessionMeta, Vec<Event>)>>,
+}
+
+impl MemoryStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The events of one session so far (empty for an unknown id).
+    pub fn events(&self, id: &SessionId) -> Vec<Event> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .map(|(_, e)| e.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl SessionStore for MemoryStore {
+    async fn create(&self, meta: &SessionMeta) -> Result<(), StoreError> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(meta.id.clone(), (meta.clone(), Vec::new()));
+        Ok(())
+    }
+
+    async fn append(&self, id: &SessionId, events: &[Event]) -> Result<(), StoreError> {
+        let mut all = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, stored) = all
+            .get_mut(id)
+            .ok_or_else(|| StoreError::NotFound(id.as_str().to_string()))?;
+        stored.extend(events.iter().filter(|e| !e.is_ephemeral()).cloned());
+        Ok(())
+    }
+
+    async fn load(&self, id: &SessionId) -> Result<(SessionMeta, Vec<Event>), StoreError> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StoreError::NotFound(id.as_str().to_string()))
+    }
+
+    async fn list(&self) -> Result<Vec<SessionMeta>, StoreError> {
+        let mut metas: Vec<SessionMeta> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .map(|(m, _)| m.clone())
+            .collect();
+        metas.sort_by_key(|m| std::cmp::Reverse(m.created_at));
+        Ok(metas)
+    }
+}
+
+/// Answers every permission request the same way, and records them.
+#[derive(Debug)]
+pub struct AutoApprover {
+    answer: Approval,
+    asked: Mutex<Vec<PermissionRequest>>,
+}
+
+impl AutoApprover {
+    pub fn new(answer: Approval) -> Self {
+        Self {
+            answer,
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Allows everything, once each.
+    pub fn allow() -> Self {
+        Self::new(Approval::AllowOnce)
+    }
+
+    /// Refuses everything with `feedback`.
+    pub fn deny(feedback: &str) -> Self {
+        Self::new(Approval::Deny {
+            feedback: feedback.to_string(),
+        })
+    }
+
+    /// Every request asked so far, oldest first.
+    pub fn asked(&self) -> Vec<PermissionRequest> {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[async_trait]
+impl Approver for AutoApprover {
+    async fn ask(&self, request: &PermissionRequest) -> Approval {
+        self.asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(request.clone());
+        self.answer.clone()
+    }
+}
+
+/// A tool named `echo` that answers with its input's `text` (or the whole
+/// input as JSON), as the access kind it was built with. `{"fail": "why"}`
+/// makes it fail with `ToolError::Failed(why)`.
+#[derive(Debug)]
+pub struct EchoTool {
+    access: AccessKind,
+}
+
+impl EchoTool {
+    pub fn new(access: AccessKind) -> Self {
+        Self { access }
+    }
+
+    pub fn spec_for(access: AccessKind) -> ToolSpec {
+        ToolSpec::new(
+            "echo",
+            format!("Echoes its input back ({access:?} access)."),
+            serde_json::json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            }),
+        )
+    }
+}
+
+#[async_trait]
+impl Tool for EchoTool {
+    fn name(&self) -> &str {
+        "echo"
+    }
+
+    fn spec(&self) -> ToolSpec {
+        Self::spec_for(self.access)
+    }
+
+    fn access(&self, _input: &serde_json::Value) -> AccessKind {
+        self.access
+    }
+
+    async fn call(
+        &self,
+        input: serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        if let Some(why) = input.get("fail").and_then(|v| v.as_str()) {
+            return Err(ToolError::Failed(why.to_string()));
+        }
+        let text = match input.get("text").and_then(|v| v.as_str()) {
+            Some(t) => t.to_string(),
+            None => serde_json::to_string(&input).unwrap_or_default(),
+        };
+        Ok(ToolOutput::text(text))
+    }
+}
+
+/// A tool context for tests, with `dir` as the working directory and a fresh
+/// in-memory file tracker.
+pub fn test_tool_context(dir: &std::path::Path) -> ToolContext {
+    ToolContext {
+        session_id: SessionId::new(),
+        call_id: "toolu_test".to_string(),
+        cwd: dir.to_path_buf(),
+        cancel: CancellationToken::new(),
+        files: Arc::new(InMemoryFileTracker::new()),
+        limits: ToolLimits::default(),
+        progress: ProgressSink::noop(),
     }
 }
 

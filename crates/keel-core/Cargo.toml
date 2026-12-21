@@ -15,15 +15,15 @@ testing = []
 
 [dependencies]
 async-trait.workspace = true
-# dirs.workspace = true  # when config.rs is written (docs/HANDOFF.md §3)
+dirs.workspace = true
 futures.workspace = true
-# jiff.workspace = true  # when event.rs is written (docs/HANDOFF.md §3)
+jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-# toml.workspace = true  # when config.rs is written (docs/HANDOFF.md §3)
+toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

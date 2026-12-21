@@ -204,6 +204,67 @@ pub fn tool_result_text(content: &[ToolResultContent]) -> String {
     out
 }
 
+/// Check the rules of this module that providers rely on, as a request would
+/// be sent: the first message is not a system note; no message is empty; every
+/// assistant `tool_use` is answered by the very next message, a user message
+/// whose `tool_result` blocks come first and carry exactly those ids in order;
+/// and no `tool_result` answers a call that was not made. The error names the
+/// first message that breaks a rule.
+pub fn check_transcript(messages: &[Message]) -> Result<(), String> {
+    if let Some(first) = messages.first()
+        && first.role == Role::System
+    {
+        return Err("message 0 is a system note; it must follow a user message".to_string());
+    }
+    let mut pending: Vec<String> = Vec::new();
+    for (i, m) in messages.iter().enumerate() {
+        if m.content.is_empty() {
+            return Err(format!("message {i} ({:?}) has no content", m.role));
+        }
+        let results: Vec<&str> = m.tool_results().map(|(id, _, _)| id).collect();
+        if pending.is_empty() {
+            if !results.is_empty() {
+                return Err(format!(
+                    "message {i}: tool results {results:?} answer no tool call"
+                ));
+            }
+        } else {
+            if m.role != Role::User || results.is_empty() {
+                return Err(format!(
+                    "message {i}: the tool calls {pending:?} of message {} have no results; \
+                     they must fill the next message",
+                    i.saturating_sub(1)
+                ));
+            }
+            let leading = m
+                .content
+                .iter()
+                .take_while(|b| matches!(b, ContentBlock::ToolResult { .. }))
+                .count();
+            if leading != results.len() {
+                return Err(format!(
+                    "message {i}: tool results must come before any other block"
+                ));
+            }
+            if results != pending.iter().map(String::as_str).collect::<Vec<_>>() {
+                return Err(format!(
+                    "message {i}: tool results {results:?} do not match the calls {pending:?} in order"
+                ));
+            }
+            pending.clear();
+        }
+        if m.role == Role::Assistant {
+            pending = m.tool_uses().map(|(id, _, _)| id.to_string()).collect();
+        }
+    }
+    if !pending.is_empty() {
+        return Err(format!(
+            "the last message's tool calls {pending:?} have no results yet"
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,5 +309,162 @@ mod tests {
         assert_eq!(m.text(), "a\nb");
         assert!(m.has_tool_use());
         assert_eq!(m.tool_uses().count(), 1);
+    }
+
+    fn call(id: &str) -> Message {
+        Message::new(
+            Role::Assistant,
+            vec![ContentBlock::ToolUse {
+                id: id.to_string(),
+                name: "Read".to_string(),
+                input: json!({"file_path": "a.rs"}),
+            }],
+        )
+    }
+
+    fn answer(ids: &[&str]) -> Message {
+        Message::new(
+            Role::User,
+            ids.iter()
+                .map(|id| ContentBlock::tool_result(*id, "ok", false))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn check_transcript_accepts_a_valid_tool_round_trip() {
+        let ok = vec![
+            Message::user("hi"),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::text("looking"),
+                    ContentBlock::ToolUse {
+                        id: "a".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "b".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                ],
+            ),
+            Message::new(
+                Role::User,
+                vec![
+                    ContentBlock::tool_result("a", "1", false),
+                    ContentBlock::tool_result("b", "2", true),
+                    ContentBlock::text("and a note after"),
+                ],
+            ),
+            Message::assistant("done"),
+            Message::user("thanks"),
+            Message::user("two user messages in a row are fine"),
+        ];
+        assert_eq!(check_transcript(&ok), Ok(()));
+    }
+
+    #[test]
+    fn check_transcript_catches_each_broken_rule() {
+        let system_first = vec![Message::system("note"), Message::user("hi")];
+        assert!(
+            check_transcript(&system_first)
+                .unwrap_err()
+                .contains("message 0")
+        );
+
+        let empty = vec![Message::new(Role::User, vec![])];
+        assert!(check_transcript(&empty).unwrap_err().contains("no content"));
+
+        let dangling = vec![Message::user("hi"), call("a")];
+        assert!(
+            check_transcript(&dangling)
+                .unwrap_err()
+                .contains("no results yet")
+        );
+
+        let skipped = vec![Message::user("hi"), call("a"), Message::user("next prompt")];
+        assert!(
+            check_transcript(&skipped)
+                .unwrap_err()
+                .contains("fill the next message")
+        );
+
+        let split = vec![
+            Message::user("hi"),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::ToolUse {
+                        id: "a".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "b".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                ],
+            ),
+            answer(&["a"]),
+            answer(&["b"]),
+        ];
+        assert!(
+            check_transcript(&split)
+                .unwrap_err()
+                .contains("do not match")
+        );
+
+        let reordered = vec![
+            Message::user("hi"),
+            Message::new(
+                Role::Assistant,
+                vec![
+                    ContentBlock::ToolUse {
+                        id: "a".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "b".into(),
+                        name: "Read".into(),
+                        input: json!({}),
+                    },
+                ],
+            ),
+            answer(&["b", "a"]),
+        ];
+        assert!(
+            check_transcript(&reordered)
+                .unwrap_err()
+                .contains("in order")
+        );
+
+        let orphan = vec![Message::user("hi"), answer(&["zzz"])];
+        assert!(
+            check_transcript(&orphan)
+                .unwrap_err()
+                .contains("answer no tool call")
+        );
+
+        let text_first = vec![
+            Message::user("hi"),
+            call("a"),
+            Message::new(
+                Role::User,
+                vec![
+                    ContentBlock::text("first"),
+                    ContentBlock::tool_result("a", "ok", false),
+                ],
+            ),
+        ];
+        assert!(
+            check_transcript(&text_first)
+                .unwrap_err()
+                .contains("before any other block")
+        );
     }
 }

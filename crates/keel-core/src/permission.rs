@@ -1,0 +1,261 @@
+//! Permissions: which tool calls run unasked, which ask, which are refused.
+//!
+//! This round the policy is the permission mode alone (`decide`). Claude
+//! Code's rule syntax (`Bash(git status:*)`, `Edit(src/**)`) is planned for
+//! keel-policy and will sit in front of the mode.
+
+use crate::tool::AccessKind;
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+/// Claude Code's permission modes, with its names on the wire and the flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    /// Reads run; writes and commands ask.
+    #[default]
+    Default,
+    /// Reads and file edits run; commands ask.
+    AcceptEdits,
+    /// Reads run; everything else is refused, for planning without acting.
+    Plan,
+    /// Everything runs.
+    BypassPermissions,
+}
+
+impl PermissionMode {
+    /// Accepts Claude Code's camelCase (`acceptEdits`) and the kebab and snake
+    /// spellings (`accept-edits`, `accept_edits`), case-insensitively, plus
+    /// `bypass` for `bypassPermissions`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let key: String = s
+            .chars()
+            .filter(|c| *c != '-' && *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect();
+        match key.as_str() {
+            "default" => Some(Self::Default),
+            "acceptedits" => Some(Self::AcceptEdits),
+            "plan" => Some(Self::Plan),
+            "bypasspermissions" | "bypass" => Some(Self::BypassPermissions),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+            Self::BypassPermissions => "bypassPermissions",
+        }
+    }
+}
+
+impl fmt::Display for PermissionMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Why a string is not a permission mode.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("unknown permission mode {0:?} (default, acceptEdits, plan, bypassPermissions)")]
+pub struct UnknownMode(pub String);
+
+impl FromStr for PermissionMode {
+    type Err = UnknownMode;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| UnknownMode(s.to_string()))
+    }
+}
+
+/// A call waiting for a yes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PermissionRequest {
+    /// The tool's name.
+    pub tool: String,
+    /// The tool's one-line description of the call (`Bash cargo test`).
+    pub description: String,
+    pub access: AccessKind,
+    /// The call's input, for a prompt that wants to show more.
+    pub input: Value,
+}
+
+/// What the policy says about a call before anyone is asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Ask,
+    Deny { reason: String },
+}
+
+/// What `mode` says about a call of kind `access`.
+pub fn decide(mode: PermissionMode, access: AccessKind) -> Decision {
+    match (mode, access) {
+        (PermissionMode::BypassPermissions, _) => Decision::Allow,
+        (_, AccessKind::Read) => Decision::Allow,
+        (PermissionMode::Default, _) => Decision::Ask,
+        (PermissionMode::AcceptEdits, AccessKind::Write) => Decision::Allow,
+        (PermissionMode::AcceptEdits, AccessKind::Execute) => Decision::Ask,
+        (PermissionMode::Plan, _) => Decision::Deny {
+            reason: "plan mode: only reads run; describe the change instead".to_string(),
+        },
+    }
+}
+
+/// [`decide`] with the call's files in view: in `acceptEdits` a write to a
+/// file outside `cwd` asks, though writes inside run unasked. `paths` are
+/// absolute and lexically clean (see [`crate::util::absolute`]), so `..`
+/// cannot slip out.
+pub fn decide_call(
+    mode: PermissionMode,
+    access: AccessKind,
+    paths: &[PathBuf],
+    cwd: &Path,
+) -> Decision {
+    let decision = decide(mode, access);
+    if decision == Decision::Allow
+        && mode == PermissionMode::AcceptEdits
+        && access == AccessKind::Write
+        && paths.iter().any(|p| !p.starts_with(cwd))
+    {
+        return Decision::Ask;
+    }
+    decision
+}
+
+/// The user's answer to a request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "approval", rename_all = "snake_case")]
+pub enum Approval {
+    AllowOnce,
+    /// Allow this call and every later call of the same tool this session.
+    AllowAlways,
+    Deny {
+        /// What the user said instead, passed to the model.
+        #[serde(default)]
+        feedback: String,
+    },
+}
+
+impl Approval {
+    pub fn allowed(&self) -> bool {
+        matches!(self, Approval::AllowOnce | Approval::AllowAlways)
+    }
+}
+
+/// Asks the user. The terminal implements it with a prompt; tests answer at once.
+#[async_trait]
+pub trait Approver: Send + Sync {
+    async fn ask(&self, request: &PermissionRequest) -> Approval;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modes_parse_in_every_spelling() {
+        assert_eq!(
+            PermissionMode::parse("acceptEdits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::parse("accept-edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::parse("ACCEPT_EDITS"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            PermissionMode::parse("bypass"),
+            Some(PermissionMode::BypassPermissions)
+        );
+        assert_eq!("plan".parse(), Ok(PermissionMode::Plan));
+        assert!(PermissionMode::parse("yolo").is_none());
+        assert_eq!(PermissionMode::AcceptEdits.to_string(), "acceptEdits");
+        let json = serde_json::to_string(&PermissionMode::BypassPermissions).unwrap();
+        assert_eq!(json, "\"bypassPermissions\"");
+    }
+
+    #[test]
+    fn modes_decide_by_access() {
+        use AccessKind::*;
+        use PermissionMode::*;
+        assert_eq!(decide(Default, Read), Decision::Allow);
+        assert_eq!(decide(Default, Write), Decision::Ask);
+        assert_eq!(decide(Default, Execute), Decision::Ask);
+        assert_eq!(decide(AcceptEdits, Write), Decision::Allow);
+        assert_eq!(decide(AcceptEdits, Execute), Decision::Ask);
+        assert_eq!(decide(BypassPermissions, Execute), Decision::Allow);
+        assert_eq!(decide(Plan, Read), Decision::Allow);
+        assert!(matches!(decide(Plan, Write), Decision::Deny { .. }));
+    }
+
+    #[test]
+    fn approvals_know_whether_they_allow() {
+        assert!(Approval::AllowOnce.allowed());
+        assert!(Approval::AllowAlways.allowed());
+        assert!(
+            !Approval::Deny {
+                feedback: String::new()
+            }
+            .allowed()
+        );
+    }
+
+    #[test]
+    fn accept_edits_asks_for_writes_outside_the_working_directory() {
+        let cwd = Path::new("/home/alice/project");
+        let inside = vec![PathBuf::from("/home/alice/project/src/main.rs")];
+        let outside = vec![PathBuf::from("/home/alice/other/notes.md")];
+        let escaped = vec![PathBuf::from("/home/alice/projectile/x")];
+        assert_eq!(
+            decide_call(PermissionMode::AcceptEdits, AccessKind::Write, &inside, cwd),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide_call(
+                PermissionMode::AcceptEdits,
+                AccessKind::Write,
+                &outside,
+                cwd
+            ),
+            Decision::Ask
+        );
+        assert_eq!(
+            decide_call(
+                PermissionMode::AcceptEdits,
+                AccessKind::Write,
+                &escaped,
+                cwd
+            ),
+            Decision::Ask
+        );
+        assert_eq!(
+            decide_call(PermissionMode::AcceptEdits, AccessKind::Write, &[], cwd),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide_call(
+                PermissionMode::BypassPermissions,
+                AccessKind::Write,
+                &outside,
+                cwd
+            ),
+            Decision::Allow
+        );
+        assert_eq!(
+            decide_call(PermissionMode::AcceptEdits, AccessKind::Read, &outside, cwd),
+            Decision::Allow
+        );
+    }
+}
