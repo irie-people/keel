@@ -1,4 +1,74 @@
-//! keel-exec: process tools for keel: bash, bashoutput, killshell, the macos sandbox and webfetch.
-//! Not written yet: docs/HANDOFF.md §4, row 4.
-// Process groups and the sandbox need libc calls, so this crate allows `unsafe`
-// (the workspace denies `unsafe_op_in_unsafe_fn`).
+#![forbid(unsafe_code)]
+//! keel-exec: process tools for keel. Today that is the `Bash` tool; the
+//! background-shell tools, the macOS sandbox and `WebFetch` are not written yet
+//! (docs/HANDOFF.md §4, row 4).
+
+mod bash;
+mod output;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub use bash::BashTool;
+
+/// How the shell tools run commands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecOptions {
+    /// The shell that runs `-c <command>`. `None` picks `/bin/bash` when it
+    /// exists, else `/bin/sh`.
+    pub shell: Option<PathBuf>,
+    /// Environment variables whose names start with one of these are removed
+    /// from what a command sees, so a stray `env` or `printenv` cannot leak a
+    /// credential into the transcript.
+    pub scrub_env_prefixes: Vec<String>,
+    /// Where an output too long for the model is written whole, as
+    /// `<call id>.txt`. `None` keeps no copy.
+    pub spill_dir: Option<PathBuf>,
+}
+
+impl Default for ExecOptions {
+    fn default() -> Self {
+        Self {
+            shell: None,
+            scrub_env_prefixes: [
+                "ANTHROPIC_",
+                "OPENAI_",
+                "AWS_SECRET",
+                "AWS_SESSION",
+                "GITHUB_TOKEN",
+                "GH_TOKEN",
+                "NPM_TOKEN",
+                "KEEL_",
+            ]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+            spill_dir: None,
+        }
+    }
+}
+
+/// Add every tool of this crate to `registry`.
+pub fn register_all(registry: &mut keel_core::ToolRegistry, options: ExecOptions) {
+    registry.register(Arc::new(BashTool::new(options)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_scrubs_credential_prefixes() {
+        let o = ExecOptions::default();
+        assert!(o.scrub_env_prefixes.iter().any(|p| p == "ANTHROPIC_"));
+        assert!(o.scrub_env_prefixes.iter().any(|p| p == "KEEL_"));
+        assert!(o.shell.is_none() && o.spill_dir.is_none());
+    }
+
+    #[test]
+    fn register_all_adds_bash() {
+        let mut r = keel_core::ToolRegistry::new();
+        register_all(&mut r, ExecOptions::default());
+        assert_eq!(r.names(), vec!["Bash"]);
+    }
+}
