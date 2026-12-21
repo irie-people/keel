@@ -262,7 +262,8 @@ gates clean and 271 tests): keel-anthropic, keel-openai, keel-tools (Read,
 Write, Edit, Glob, Grep, LS; no MultiEdit or ApplyPatch yet), keel-exec (Bash
 with timeouts, cancel, truncation and spill, env scrubbing; no sandbox,
 background shells or WebFetch yet), keel-agent (the loop, permissions through
-`Approver`, TodoWrite, the base prompt; no hooks, steering or spawner yet),
+`Approver`, TodoWrite, the base prompt; no hooks, steering or spawner yet, and
+a compaction call's usage is not counted, since `Compaction` carries none),
 keel-context, keel-store (JSONL sessions; no SQLite index or checkpoints yet),
 keel-ext (instruction files with `@` imports; no skills, commands, agents or
 settings import yet) and keel-tui (a raw-mode line editor with bracketed paste,

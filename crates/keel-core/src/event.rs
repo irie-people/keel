@@ -183,7 +183,9 @@ impl EventKind {
 /// Rebuild the conversation from a session's persisted events: the messages
 /// a provider would be sent next. A `Compacted` event does not change the
 /// messages here (the engine's new transcript follows as `UserMessage`s), so
-/// resume is a plain replay.
+/// a resume replays only the events after the last `Compacted`, as
+/// keel-agent does; replaying the whole log would put the old history back
+/// ahead of the summary.
 pub fn transcript(events: &[Event]) -> Vec<Message> {
     let mut out = Vec::new();
     for e in events {
