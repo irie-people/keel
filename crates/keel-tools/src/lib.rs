@@ -1,3 +1,96 @@
-//! keel-tools: file tools for keel: read, write, edit, multiedit, applypatch, glob, grep, ls.
-//! Not written yet: docs/HANDOFF.md §4, row 3.
+//! keel-tools: the file tools of keel: `Read`, `Write`, `Edit`, `Glob`, `Grep`
+//! and `LS`. Each is a [`keel_core::Tool`]; [`register_all`] adds the six to a
+//! registry. Tool names follow Claude Code's so permission rules carry over.
 #![forbid(unsafe_code)]
+
+mod edit;
+mod glob;
+mod grep;
+mod ls;
+mod paths;
+mod read;
+mod write;
+
+use std::sync::Arc;
+
+pub use edit::EditTool;
+pub use glob::GlobTool;
+pub use grep::GrepTool;
+pub use ls::LsTool;
+pub use read::ReadTool;
+pub use write::WriteTool;
+
+/// Add all six file tools to `registry`, replacing any of the same name.
+pub fn register_all(registry: &mut keel_core::ToolRegistry) {
+    registry.register(Arc::new(ReadTool));
+    registry.register(Arc::new(WriteTool));
+    registry.register(Arc::new(EditTool));
+    registry.register(Arc::new(GlobTool));
+    registry.register(Arc::new(GrepTool));
+    registry.register(Arc::new(LsTool));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keel_core::tool::validate_input;
+    use serde_json::{Value, json};
+
+    fn registry() -> keel_core::ToolRegistry {
+        let mut r = keel_core::ToolRegistry::new();
+        register_all(&mut r);
+        r
+    }
+
+    #[test]
+    fn every_tool_input_validates_against_its_schema() {
+        let cases: Vec<(&str, Value, Value)> = vec![
+            (
+                "Read",
+                json!({"file_path": "/a", "offset": 2}),
+                json!({"file_path": 3}),
+            ),
+            (
+                "Write",
+                json!({"file_path": "/a", "content": "x"}),
+                json!({"file_path": "/a"}),
+            ),
+            (
+                "Edit",
+                json!({"file_path": "/a", "old_string": "a", "new_string": "b", "replace_all": true}),
+                json!({"file_path": "/a", "old_string": "a", "new_string": "b", "replace_all": "yes"}),
+            ),
+            (
+                "Glob",
+                json!({"pattern": "*.rs", "path": "/a"}),
+                json!({"path": "/a"}),
+            ),
+            (
+                "Grep",
+                json!({"pattern": "x", "-i": true, "-A": 2, "output_mode": "content"}),
+                json!({"pattern": "x", "-A": "two"}),
+            ),
+            (
+                "LS",
+                json!({"path": "/a", "ignore": ["*.o"]}),
+                json!({"path": "/a", "ignore": "x"}),
+            ),
+        ];
+        let reg = registry();
+        assert_eq!(reg.len(), cases.len());
+        for (name, good, bad) in cases {
+            let tool = reg.get(name).expect("registered");
+            let spec = tool.spec();
+            assert_eq!(spec.name, name);
+            assert_eq!(tool.name(), name);
+            assert!(!spec.description.is_empty());
+            assert_eq!(validate_input(&spec.input_schema, &good), Ok(()), "{name}");
+            assert!(validate_input(&spec.input_schema, &bad).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn specs_are_deterministic() {
+        assert_eq!(registry().specs(), registry().specs());
+    }
+}
