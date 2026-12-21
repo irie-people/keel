@@ -115,8 +115,11 @@ Done (since the audit of 2026-12-13 it compiles, clippy is clean with
   trait, `complete()`, `ModelRef`, `default_aliases()`, `ProviderRegistry`
   (`resolve("opus" | "provider/model" | "bare-model")`).
 
-To write next (the shapes the lead planned; keep them, refine names freely
-before the swarm starts, then freeze):
+Written on 2026-12-14 (commit d9a7493, frozen since: every crate below
+compiles against it) with these shapes, which the lead planned before the
+swarm started. The code is the reference where it differs from a line here;
+`hooks.rs`, `subagent.rs` and `host.rs` are still to write, with keel-policy,
+keel-swarm and keel-mcp:
 
 - `tool.rs`: `ToolSpec {name, description, input_schema}` (written, in
   provider.rs for now; move it here); `trait Tool { fn
@@ -253,6 +256,20 @@ licence files, once the owner names the holder.
 Every crate depends on `keel-core` only (plus external crates), so all twelve
 build and test alone against the core traits and the `testing` doubles. Only
 keel-cli wires them together.
+
+State on 2026-12-21 (round one of the swarm, six agents and the lead, with the
+gates clean and 271 tests): keel-anthropic, keel-openai, keel-tools (Read,
+Write, Edit, Glob, Grep, LS; no MultiEdit or ApplyPatch yet), keel-exec (Bash
+with timeouts, cancel, truncation and spill, env scrubbing; no sandbox,
+background shells or WebFetch yet), keel-agent (the loop, permissions through
+`Approver`, TodoWrite, the base prompt; no hooks, steering or spawner yet),
+keel-context, keel-store (JSONL sessions; no SQLite index or checkpoints yet),
+keel-ext (instruction files with `@` imports; no skills, commands, agents or
+settings import yet) and keel-tui (a raw-mode line editor with bracketed paste,
+a renderer and a terminal approver, not the ratatui viewport) are written, and
+keel-cli runs them: a prompt, `-p`, `--resume`, `--continue`, `models`,
+`sessions`. keel-policy, keel-mcp and keel-swarm are stubs. The Irie profile
+below is live on the owner's machine with `args` for the local model.
 
 Wave 2, after integration: an eval runner (keel vs. Claude Code vs. others on
 the same tasks), a daemon with resumable streams (sequence numbers, `after`,

@@ -16,10 +16,47 @@ The audit of 2026-12-13, what it found and changed, is in
 
 ## Where it stands
 
-Early. `keel-core`, the shared vocabulary (messages, providers, money, ids and
-test doubles), compiles and passes its tests. The other thirteen crates have
-their manifests and a line of documentation each, so the workspace builds and
-`Cargo.lock` is complete; their code is the swarm's work (HANDOFF §4).
+It runs. Since 2026-12-21 `keel` holds a working agent loop: a prompt in the
+terminal (or `-p` print mode), streaming replies, the Read, Write, Edit, Glob,
+Grep, LS, Bash and TodoWrite tools behind the permission modes, instruction
+files (CLAUDE.md, AGENTS.md, KEEL.md with `@` imports), an append-only session
+log under `~/.local/share/keel/sessions` with `--resume` and `--continue`,
+compaction, and two provider families: Anthropic's Messages API and
+OpenAI-compatible servers, Ollama's native API included. Tried end to end on a
+local Ollama model, alone and as an Irie `+keel` session.
+
+Still stubs: `keel-policy` (permission rules and hooks), `keel-mcp` (MCP
+clients and `keel acp`) and `keel-swarm` (subagents and worktrees). The TUI is
+a line editor, not the ratatui viewport HANDOFF §4 describes, which also
+lists what each crate still lacks.
+
+## Running
+
+```sh
+keel                      # a prompt; the default model is opus with Claude
+                          # credentials, else the first local Ollama model
+keel -m ollama/qwen4:35b-a3b-ud-q4_K_XL "explain this repo"
+keel -p "list the TODOs"  # print mode: answer on stdout, exit 0 when done
+keel --continue           # resume the newest session started here
+keel models               # the models keel knows, with windows and prices
+keel sessions             # the sessions kept on this machine
+```
+
+Claude models need `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ant auth
+login` (a Console account): keel never uses a Claude subscription, since
+Anthropic's terms forbid it. Local models need nothing. Logs go to
+`~/.local/share/keel/keel.log` (`-v` for debug; `KEEL_LOG` sets a filter), never
+to the terminal.
+
+Under Irie, a `generic` profile runs it; keel asks the terminal for bracketed
+paste while its prompt waits, which is how Irie knows it may paste a task:
+
+```toml
+[profiles.keel]
+harness = "generic"
+command = "keel"
+args = ["--model", "ollama/qwen4:35b-a3b-ud-q4_K_XL", "--permission-mode", "acceptEdits"]
+```
 
 ## Building
 
