@@ -3,7 +3,9 @@
 //! For hosted and self-hosted servers that copy OpenAI's API. Smaller than the
 //! Ollama provider: no discovery, and the model's limits are not known.
 
-use crate::wire::{LineBuf, RetryPolicy, build_client, error_message, send_with_retry};
+use crate::wire::{
+    LineBuf, RetryPolicy, build_client, error_message, send_with_retry, silence_for,
+};
 use async_stream::stream;
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -508,7 +510,7 @@ impl OpenAiProvider {
             name: name.to_string(),
             base: base_url.trim().to_string(),
             api_key,
-            client: build_client()?,
+            client: build_client(silence_for(base_url.trim()))?,
             retry: RetryPolicy::default(),
         })
     }

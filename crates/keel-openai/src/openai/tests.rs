@@ -255,6 +255,31 @@ async fn done_marker_ends_stream() {
 }
 
 #[tokio::test]
+async fn comments_while_waiting_are_skipped_and_a_late_error_is_told() {
+    let (fake, base) = serve().await;
+    let waiting = ": waiting\n\n: waiting\n\n";
+    let answer = sse(&[json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+    let error = sse(&[json!({"error":{"message":"the line is full"}})]);
+    fake.script(
+        "/v1/chat/completions",
+        vec![
+            Reply::hanging(&format!("{waiting}{answer}")),
+            Reply::hanging(&format!("{waiting}{error}")),
+        ],
+    );
+    let p = provider(&base);
+    let req = ModelRequest::simple("m", vec![Message::user("hi")]);
+    let events = collect(&p, req.clone()).await;
+    assert!(events.iter().all(Result::is_ok), "{events:?}");
+    assert_eq!(completed(&events).stop, StopReason::EndTurn);
+    let events = collect(&p, req).await;
+    assert_eq!(
+        events.last(),
+        Some(&Err(ProviderError::Stream("the line is full".into())))
+    );
+}
+
+#[tokio::test]
 async fn errors_are_classified() {
     let (fake, base) = serve().await;
     let p = provider(&base);

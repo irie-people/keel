@@ -4,7 +4,9 @@
 //! takes `options.num_ctx` (without it Ollama silently cuts the prompt from
 //! the front), `think`, and reports thinking apart from the answer.
 
-use crate::wire::{LineBuf, RetryPolicy, build_client, error_message, send_with_retry};
+use crate::wire::{
+    LOCAL_SILENCE, LineBuf, RetryPolicy, build_client, error_message, send_with_retry,
+};
 use async_stream::stream;
 use async_trait::async_trait;
 use futures::StreamExt;
@@ -559,7 +561,7 @@ impl OllamaProvider {
             base: resolve_base_url(base_url.as_deref(), env.as_deref()),
             num_ctx: *num_ctx,
             think: *think,
-            client: build_client()?,
+            client: build_client(LOCAL_SILENCE)?,
             retry: RetryPolicy::default(),
             ids: Arc::new(IdGen::new()),
             models: Mutex::new(HashMap::new()),

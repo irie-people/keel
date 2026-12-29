@@ -41,14 +41,35 @@ impl RetryPolicy {
     }
 }
 
+/// How long a hosted server may send nothing before the request is given up.
+pub(crate) const HOSTED_SILENCE: Duration = Duration::from_secs(10 * 60);
+/// The same for a server of the user's own. It says nothing while it loads a
+/// model, reads a long prompt, or works through the requests ahead of this one;
+/// giving up then only sends the request to the back of the line.
+pub(crate) const LOCAL_SILENCE: Duration = Duration::from_secs(30 * 60);
+
+/// The longest silence to bear from the server at `base_url`.
+pub(crate) fn silence_for(base_url: &str) -> Duration {
+    let local = reqwest::Url::parse(base_url).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            let host = host.trim_matches(['[', ']']);
+            host == "localhost"
+                || host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+    });
+    if local { LOCAL_SILENCE } else { HOSTED_SILENCE }
+}
+
 /// An HTTP client for streaming: a bounded connect time, no overall timeout
-/// (a reply may run for minutes), and a long read timeout for a model that is
-/// still loading.
-pub(crate) fn build_client() -> Result<reqwest::Client, ProviderError> {
+/// (a reply may run for minutes), and `silence` as the longest the server may
+/// send nothing.
+pub(crate) fn build_client(silence: Duration) -> Result<reqwest::Client, ProviderError> {
     crate::install_crypto_provider();
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .read_timeout(Duration::from_secs(600))
+        .read_timeout(silence)
         .build()
         .map_err(|e| ProviderError::Other(format!("could not build the HTTP client: {e}")))
 }
@@ -203,5 +224,23 @@ mod tests {
         assert_eq!(p.delay(1), Duration::from_millis(500));
         assert_eq!(p.delay(2), Duration::from_millis(1000));
         assert_eq!(RetryPolicy::immediate().delay(3), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_server_on_this_machine_is_given_longer() {
+        for url in [
+            "http://127.0.0.1:8080/v1",
+            "http://localhost:1234",
+            "http://[::1]:8080/v1",
+        ] {
+            assert_eq!(silence_for(url), LOCAL_SILENCE, "{url}");
+        }
+        for url in [
+            "https://api.example.com/v1",
+            "http://localhost.example.com",
+            "",
+        ] {
+            assert_eq!(silence_for(url), HOSTED_SILENCE, "{url}");
+        }
     }
 }

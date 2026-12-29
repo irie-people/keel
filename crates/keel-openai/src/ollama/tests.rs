@@ -449,6 +449,17 @@ fn stream_error_line_not_found_is_unknown_model() {
     );
 }
 
+/// A line in front of the server keeps a waiting request alive with empty
+/// lines, and says so in the stream when it gives one up.
+#[test]
+fn empty_lines_while_waiting_are_skipped_and_a_late_error_is_told() {
+    let events = run(&[b"\n", b"\r\n\n", b"{\"error\":\"the line is full\"}\n"]);
+    assert_eq!(
+        events,
+        vec![Err(ProviderError::Stream("the line is full".into()))]
+    );
+}
+
 #[test]
 fn stream_ending_before_done_is_an_error() {
     let events = run(&[b"{\"message\":{\"content\":\"hi\"},\"done\":false}\n"]);
