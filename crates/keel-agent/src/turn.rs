@@ -1,17 +1,20 @@
 //! The turn loop: one prompt, as many model calls and tool calls as it takes.
 
+use crate::compact::{Compacted, Trigger};
+use crate::guard::RepeatGuard;
+use crate::hooks::{PromptCheck, because, context_note};
+use crate::inbox::News;
 use crate::session::{AgentError, AgentSession, TurnOutcome};
-use futures::StreamExt;
 use keel_core::CancellationToken;
 use keel_core::UserInput;
 use keel_core::context::ContextBudget;
 use keel_core::event::{EventKind, InputOrigin, TurnEnd};
-use keel_core::message::Message;
+use keel_core::hooks::HookVerdict;
+use keel_core::ids::Seq;
+use keel_core::message::{ContentBlock, Message, Role};
 use keel_core::money::Usd;
-use keel_core::provider::{
-    CacheHints, ModelRequest, ModelResponse, ProviderError, RequestPurpose, Speed, StopReason,
-    StreamEvent, Usage,
-};
+use keel_core::provider::{ModelResponse, ProviderError, StopReason, Usage};
+use keel_core::store::StoreError;
 use std::time::Duration;
 
 /// Compactions one turn may make.
@@ -22,67 +25,72 @@ const MAX_PAUSES: u32 = 5;
 const MAX_STREAM_RETRIES: u32 = 2;
 /// The longest the loop waits before trying a broken stream again.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
+/// Times a turn's stop hooks may send the model back to work.
+const MAX_STOP_BLOCKS: u32 = 8;
 
 /// What the loop sends when a reply was cut by the output limit.
 const CONTINUE_PROMPT: &str = "Your last reply was cut off by the output limit. Continue exactly \
 where it stopped, without repeating.";
 
-/// The result text for a call left unanswered by a turn that was dropped.
-const DROPPED_MID_CALL: &str = "this call was interrupted before it ran";
+/// The result text for the calls of a reply that ended in a way not to act on.
+const NOT_ACTED_ON: &str = "not run: the reply that made this call did not end normally";
 
-/// The running totals of one turn.
-struct TurnState {
-    usage: Usage,
-    cost: Option<Usd>,
-    model_calls: u32,
+/// The running totals of one turn, and what it has done so far.
+#[derive(Default)]
+pub(crate) struct TurnState {
+    /// The seq of the user message that started the turn.
+    pub(crate) prompt: Seq,
+    pub(crate) usage: Usage,
+    pub(crate) cost: Option<Usd>,
+    pub(crate) model_calls: u32,
     continuations: u32,
     compactions: u32,
     pauses: u32,
+    /// The last reply paused, so the requests must end with it until the
+    /// next reply.
+    paused: bool,
     stream_retries: u32,
+    stop_blocks: u32,
+    /// The files were copied, or could not be; the turn does not try again.
+    pub(crate) checkpointed: bool,
+    pub(crate) guard: RepeatGuard,
     text: String,
 }
 
 impl AgentSession {
-    /// Run one prompt, with the images that came with it, to the end of its
-    /// turn. Every front end sends its prompts through here.
-    pub async fn run_input(
-        &mut self,
-        input: UserInput,
-        cancel: CancellationToken,
-    ) -> Result<TurnOutcome, AgentError> {
-        self.run_turn(input.text, input.origin, cancel).await
-    }
-
-    /// Run one prompt to the end of its turn: persist the user's message,
-    /// then call the model, run its tool calls and send their results back
-    /// until it stops, the user interrupts (`cancel`), or a limit is hit. A
-    /// model or tool failure ends the turn with `TurnEnd::Error` and leaves
-    /// the session usable; only the store failing is an `Err`.
+    /// Run a prompt that is only text; see [`AgentSession::run_input`].
     pub async fn run_turn(
         &mut self,
         text: String,
         origin: InputOrigin,
         cancel: CancellationToken,
     ) -> Result<TurnOutcome, AgentError> {
+        self.run_input(UserInput::from(text, origin), cancel).await
+    }
+
+    /// Run one prompt, with the images that came with it, to the end of its
+    /// turn: persist the user's message, then call the model, run its tool
+    /// calls and send their results back until it stops, the user interrupts
+    /// (`cancel`), a hook ends the turn, or a limit is hit. A model or tool
+    /// failure ends the turn with `TurnEnd::Error` and leaves the session
+    /// usable; only the store failing is an `Err`.
+    pub async fn run_input(
+        &mut self,
+        input: UserInput,
+        cancel: CancellationToken,
+    ) -> Result<TurnOutcome, AgentError> {
         self.flush_pending().await?;
-        self.repair_dangling(DROPPED_MID_CALL).await?;
-        self.record(EventKind::UserMessage {
-            message: Message::user(text),
-            origin,
-        })
-        .await?;
-        self.log.persist(EventKind::TurnStarted).await?;
+        self.repair_dangling().await?;
         let mut t = TurnState {
-            usage: Usage::default(),
             cost: self.deps.model.pricing.map(|_| Usd::ZERO),
-            model_calls: 0,
-            continuations: 0,
-            compactions: 0,
-            pauses: 0,
-            stream_retries: 0,
-            text: String::new(),
+            ..TurnState::default()
         };
-        let reason = self.turn_loop(&mut t, &cancel).await?;
+        let refused = self.take_prompt(input, &mut t, &cancel).await?;
+        self.log.persist(EventKind::TurnStarted).await?;
+        let reason = match refused {
+            Some(end) => end,
+            None => self.turn_loop(&mut t, &cancel).await?,
+        };
         self.log
             .persist(EventKind::TurnEnded {
                 reason: reason.clone(),
@@ -101,6 +109,62 @@ impl AgentSession {
         })
     }
 
+    /// Show the prompt to the hooks and add it to the conversation, with what
+    /// the hooks have to add. When a hook refuses it, or the user interrupts
+    /// the hooks, the conversation stays without it and the turn ends as this
+    /// says.
+    async fn take_prompt(
+        &mut self,
+        input: UserInput,
+        t: &mut TurnState,
+        cancel: &CancellationToken,
+    ) -> Result<Option<TurnEnd>, StoreError> {
+        if let Some(why) = self.stop_first.take() {
+            self.log.warn(why);
+            return Ok(Some(TurnEnd::Stopped));
+        }
+        let context = match self.check_prompt(&input.text, cancel).await? {
+            PromptCheck::Fine(context) => context,
+            PromptCheck::Refused(reason) => {
+                self.log
+                    .warn(because("a hook refused this prompt", &reason));
+                return Ok(Some(TurnEnd::Stopped));
+            }
+            PromptCheck::Stopped => return Ok(Some(TurnEnd::Stopped)),
+            PromptCheck::Interrupted => return Ok(Some(TurnEnd::Interrupted)),
+        };
+        // What came too late for the last turn was said before this prompt,
+        // so it goes before it: the prompt is the newest word.
+        if self.take_inbox(cancel).await? == News::Stopped {
+            return Ok(Some(TurnEnd::Stopped));
+        }
+
+        let mut content: Vec<ContentBlock> = input
+            .images
+            .into_iter()
+            .map(|source| ContentBlock::Image { source })
+            .collect();
+        // A picture may come without words, but a message needs some content.
+        if content.is_empty() || !input.text.is_empty() {
+            content.push(ContentBlock::text(input.text));
+        }
+        let waiting = self.start_context.as_ref().filter(|c| c.sent.is_none());
+        let from_hooks = waiting.map(|c| c.text.as_str()).into_iter();
+        for context in from_hooks.chain(context.as_deref()) {
+            content.push(ContentBlock::text(context_note(context)));
+        }
+        t.prompt = self
+            .record(EventKind::UserMessage {
+                message: Message::new(Role::User, content),
+                origin: input.origin,
+            })
+            .await?;
+        if let Some(context) = &mut self.start_context {
+            context.sent.get_or_insert(t.prompt);
+        }
+        Ok(None)
+    }
+
     async fn turn_loop(
         &mut self,
         t: &mut TurnState,
@@ -113,12 +177,16 @@ impl AgentSession {
             if t.model_calls >= self.opts.max_turns {
                 return Ok(TurnEnd::MaxTurns);
             }
+            self.flush_pending().await?;
 
             let budget = ContextBudget::new(self.used_tokens(), self.deps.model.context_window);
             if t.compactions < MAX_COMPACTIONS && budget.over(self.opts.compact_at) {
                 t.compactions += 1;
-                match self.compact_now(None, cancel.clone()).await {
-                    Ok(()) => continue,
+                match self.compact_now(Trigger::Auto, None, cancel).await {
+                    Ok(Compacted::Done) => continue,
+                    // Go on with the conversation as it is.
+                    Ok(Compacted::Refused) => {}
+                    Ok(Compacted::Stopped) => return Ok(TurnEnd::Stopped),
                     Err(AgentError::Provider(e)) => {
                         if cancel.is_cancelled() || e == ProviderError::Cancelled {
                             return Ok(TurnEnd::Interrupted);
@@ -129,6 +197,14 @@ impl AgentSession {
                     }
                     Err(other) => return Err(other),
                 }
+            }
+
+            // A paused reply is sent back as it is; news waits one request.
+            if !t.paused && self.take_inbox(cancel).await? == News::Stopped {
+                return Ok(TurnEnd::Stopped);
+            }
+            if cancel.is_cancelled() {
+                return Ok(TurnEnd::Interrupted);
             }
 
             let request = self.request();
@@ -143,94 +219,54 @@ impl AgentSession {
             };
             let response = match result {
                 Ok(response) => response,
-                Err(e) => {
-                    if cancel.is_cancelled() || e == ProviderError::Cancelled {
-                        return Ok(TurnEnd::Interrupted);
-                    }
-                    if matches!(e, ProviderError::ContextTooLong(_))
-                        && t.compactions < MAX_COMPACTIONS
-                    {
-                        t.compactions += 1;
-                        match self.compact_now(None, cancel.clone()).await {
-                            Ok(()) => continue,
-                            Err(AgentError::Provider(ce)) => {
-                                if cancel.is_cancelled() || ce == ProviderError::Cancelled {
-                                    return Ok(TurnEnd::Interrupted);
-                                }
-                                self.error(format!("{e}; compaction failed: {ce}")).await?;
-                                return Ok(TurnEnd::Error);
-                            }
-                            Err(other) => return Err(other),
-                        }
-                    }
-                    if e.is_retryable() && t.stream_retries < MAX_STREAM_RETRIES {
-                        t.stream_retries += 1;
-                        self.log.show(EventKind::Status {
-                            text: format!("retrying after: {e}"),
-                        });
-                        let wait = e
-                            .retry_after()
-                            .unwrap_or(Duration::from_secs(1 << t.stream_retries))
-                            .min(MAX_RETRY_WAIT);
-                        tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => return Ok(TurnEnd::Interrupted),
-                            _ = tokio::time::sleep(wait) => {}
-                        }
-                        continue;
-                    }
-                    self.error(e.to_string()).await?;
-                    return Ok(TurnEnd::Error);
-                }
+                Err(e) => match self.after_failure(e, t, cancel).await? {
+                    Some(end) => return Ok(end),
+                    None => continue,
+                },
             };
 
-            // The reply, exactly as the provider returned it.
-            t.usage.add(&response.usage);
-            self.session_usage.add(&response.usage);
-            if let Some(pricing) = self.deps.model.pricing {
-                let cost = pricing.cost(&response.usage);
-                t.cost = Some(t.cost.unwrap_or(Usd::ZERO) + cost);
-                self.session_cost = Some(self.session_cost.unwrap_or(Usd::ZERO) + cost);
-            }
-            let used = response
-                .usage
-                .context_tokens()
-                .saturating_add(response.usage.output_tokens);
             let stop = response.stop.clone();
             let message = response.message.clone();
-            let reply_text = message.text();
-            if !reply_text.trim().is_empty() {
-                t.text = reply_text;
-            }
-            self.record(EventKind::AssistantMessage { response })
-                .await?;
-            self.last_usage = Some((used, self.messages.len()));
+            self.take_reply(response, t).await?;
 
-            if message.has_tool_use() {
+            // A reply that was refused, or broke off, is not one to act on.
+            let act = !matches!(stop, StopReason::Refusal { .. } | StopReason::Other { .. });
+            if message.has_tool_use() && !act {
+                let answers = message
+                    .tool_uses()
+                    .map(|(id, _, _)| ContentBlock::tool_result(id, NOT_ACTED_ON, true))
+                    .collect();
+                self.record(EventKind::ToolResults {
+                    message: Message::new(Role::User, answers),
+                })
+                .await?;
+            } else if message.has_tool_use() {
                 let cut_last = stop == StopReason::MaxTokens;
-                let (results, interrupted) = self.run_calls(&message, cut_last, cancel).await?;
+                let (results, end) = self.run_calls(&message, cut_last, t, cancel).await?;
                 self.record(EventKind::ToolResults { message: results })
                     .await?;
-                if interrupted {
-                    return Ok(TurnEnd::Interrupted);
+                if let Some(end) = end {
+                    return Ok(end);
                 }
                 continue;
             }
 
             match stop {
-                StopReason::EndTurn | StopReason::StopSequence | StopReason::ToolUse => {
-                    return Ok(TurnEnd::Completed);
-                }
-                StopReason::MaxTokens => {
-                    if t.continuations >= self.opts.max_continuations {
-                        return Ok(TurnEnd::Completed);
-                    }
+                StopReason::MaxTokens if t.continuations < self.opts.max_continuations => {
                     t.continuations += 1;
                     self.record(EventKind::UserMessage {
                         message: Message::user(CONTINUE_PROMPT),
                         origin: InputOrigin::Loop,
                     })
                     .await?;
+                }
+                StopReason::EndTurn
+                | StopReason::StopSequence
+                | StopReason::ToolUse
+                | StopReason::MaxTokens => {
+                    if let Some(end) = self.finish(&message.text(), t, cancel).await? {
+                        return Ok(end);
+                    }
                 }
                 StopReason::PauseTurn => {
                     if t.pauses >= MAX_PAUSES {
@@ -239,6 +275,7 @@ impl AgentSession {
                         return Ok(TurnEnd::Error);
                     }
                     t.pauses += 1;
+                    t.paused = true;
                 }
                 StopReason::Refusal { category, .. } => {
                     self.log.show(EventKind::Status {
@@ -262,8 +299,136 @@ impl AgentSession {
         }
     }
 
+    /// Count a reply and keep it exactly as the provider returned it.
+    async fn take_reply(
+        &mut self,
+        response: ModelResponse,
+        t: &mut TurnState,
+    ) -> Result<(), StoreError> {
+        t.paused = false;
+        t.usage.add(&response.usage);
+        self.session_usage.add(&response.usage);
+        if let Some(pricing) = self.deps.model.pricing {
+            let cost = pricing.cost(&response.usage);
+            t.cost = Some(t.cost.unwrap_or(Usd::ZERO) + cost);
+            self.session_cost = Some(self.session_cost.unwrap_or(Usd::ZERO) + cost);
+        }
+        let used = response
+            .usage
+            .context_tokens()
+            .saturating_add(response.usage.output_tokens);
+        let text = response.message.text();
+        if !text.trim().is_empty() {
+            t.text = text;
+        }
+        self.record(EventKind::AssistantMessage { response })
+            .await?;
+        self.last_usage = Some((used, self.messages.len()));
+        Ok(())
+    }
+
+    /// A model call failed with `e`. Compacts when the context was too long,
+    /// waits when the failure may pass, and returns `None` to try again, or
+    /// why the turn ends.
+    async fn after_failure(
+        &mut self,
+        e: ProviderError,
+        t: &mut TurnState,
+        cancel: &CancellationToken,
+    ) -> Result<Option<TurnEnd>, AgentError> {
+        if cancel.is_cancelled() || e == ProviderError::Cancelled {
+            return Ok(Some(TurnEnd::Interrupted));
+        }
+        if matches!(e, ProviderError::ContextTooLong(_)) && t.compactions < MAX_COMPACTIONS {
+            t.compactions += 1;
+            match self.compact_now(Trigger::Auto, None, cancel).await {
+                Ok(Compacted::Done) => return Ok(None),
+                Ok(Compacted::Stopped) => return Ok(Some(TurnEnd::Stopped)),
+                // Without a compaction the failure stands.
+                Ok(Compacted::Refused) => {}
+                Err(AgentError::Provider(ce)) => {
+                    if cancel.is_cancelled() || ce == ProviderError::Cancelled {
+                        return Ok(Some(TurnEnd::Interrupted));
+                    }
+                    self.error(format!("{e}; compaction failed: {ce}")).await?;
+                    return Ok(Some(TurnEnd::Error));
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        if e.is_retryable() && t.stream_retries < MAX_STREAM_RETRIES {
+            t.stream_retries += 1;
+            self.log.show(EventKind::Status {
+                text: format!("retrying after: {e}"),
+            });
+            let wait = e
+                .retry_after()
+                .unwrap_or(Duration::from_secs(1 << t.stream_retries))
+                .min(MAX_RETRY_WAIT);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Ok(Some(TurnEnd::Interrupted)),
+                _ = tokio::time::sleep(wait) => {}
+            }
+            return Ok(None);
+        }
+        self.error(e.to_string()).await?;
+        Ok(Some(TurnEnd::Error))
+    }
+
+    /// The model answered with `reply` and called no tool. The turn ends,
+    /// unless something is left for the model: news in the inbox, or a stop
+    /// hook that sends it back to work. `None` means go on.
+    async fn finish(
+        &mut self,
+        reply: &str,
+        t: &mut TurnState,
+        cancel: &CancellationToken,
+    ) -> Result<Option<TurnEnd>, StoreError> {
+        match self.take_inbox(cancel).await? {
+            News::Nothing => {}
+            News::Added => return Ok(None),
+            News::Stopped => return Ok(Some(TurnEnd::Stopped)),
+        }
+        let hook = self.fire_stop(reply, t.stop_blocks > 0, cancel).await?;
+        if hook.stop.is_some() {
+            return Ok(Some(TurnEnd::Stopped));
+        }
+        if cancel.is_cancelled() {
+            // A hook that was cut short may not have said its no.
+            return Ok(Some(TurnEnd::Interrupted));
+        }
+        let mut why: Vec<String> = Vec::new();
+        if hook.blocked || hook.verdict == Some(HookVerdict::Deny) {
+            why.push(because("[keel] A hook wants more done", &hook.reason));
+        }
+        why.extend(hook.context.as_deref().map(context_note));
+        if why.is_empty() {
+            // Something may have come in while the hooks ran.
+            return Ok(match self.take_inbox(cancel).await? {
+                News::Nothing if cancel.is_cancelled() => Some(TurnEnd::Interrupted),
+                News::Nothing => Some(TurnEnd::Completed),
+                News::Added => None,
+                News::Stopped => Some(TurnEnd::Stopped),
+            });
+        }
+        if t.stop_blocks >= MAX_STOP_BLOCKS {
+            self.log.warn(format!(
+                "stop hooks sent the model back {MAX_STOP_BLOCKS} times, so keel ended the turn"
+            ));
+            return Ok(Some(TurnEnd::Completed));
+        }
+        t.stop_blocks += 1;
+        self.record(EventKind::UserMessage {
+            message: Message::user(why.join("\n")),
+            origin: InputOrigin::Hook,
+        })
+        .await?;
+        Ok(None)
+    }
+
     /// Persist a non-fatal error.
-    async fn error(&self, message: String) -> Result<(), AgentError> {
+    async fn error(&self, message: String) -> Result<(), StoreError> {
         self.log
             .persist(EventKind::Error {
                 message,
@@ -271,70 +436,5 @@ impl AgentSession {
             })
             .await?;
         Ok(())
-    }
-
-    /// The request for the next model call.
-    fn request(&self) -> ModelRequest {
-        ModelRequest {
-            model: self.deps.model.id.clone(),
-            system: self.opts.system.clone(),
-            messages: self.messages.clone(),
-            tools: self.deps.tools.specs(),
-            max_tokens: self.opts.max_tokens.min(self.deps.model.max_output_tokens),
-            effort: self.opts.effort,
-            thinking: self.opts.thinking,
-            cache: CacheHints::default(),
-            speed: Speed::Standard,
-            stop_sequences: Vec::new(),
-            purpose: RequestPurpose::Turn,
-            session_id: Some(self.log.session_id().clone()),
-        }
-    }
-
-    /// One streamed model call: deltas go to the sink, the finished reply
-    /// comes back. A cancelled call ends with `ProviderError::Cancelled` and
-    /// its partial reply is dropped.
-    async fn stream_once(
-        &self,
-        request: ModelRequest,
-        cancel: &CancellationToken,
-    ) -> Result<ModelResponse, ProviderError> {
-        let provider = self.deps.provider.clone();
-        let mut stream = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            s = provider.stream(request, cancel.child_token()) => s?,
-        };
-        loop {
-            let next = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-                ev = stream.next() => ev,
-            };
-            match next {
-                None => {
-                    return Err(ProviderError::Stream(
-                        "the stream ended without a completed message".to_string(),
-                    ));
-                }
-                Some(Err(e)) => return Err(e),
-                Some(Ok(event)) => match event {
-                    StreamEvent::TextDelta { text, .. } => {
-                        self.log.show(EventKind::TextDelta { text });
-                    }
-                    StreamEvent::ThinkingDelta { text, .. } => {
-                        self.log.show(EventKind::ThinkingDelta { text });
-                    }
-                    StreamEvent::ToolInputDelta { partial_json, .. } => {
-                        self.log.show(EventKind::ToolInputDelta { partial_json });
-                    }
-                    StreamEvent::Completed(response) => return Ok(response),
-                    StreamEvent::MessageStart { .. }
-                    | StreamEvent::ToolUseStart { .. }
-                    | StreamEvent::BlockStop { .. }
-                    | StreamEvent::Usage(_) => {}
-                },
-            }
-        }
     }
 }

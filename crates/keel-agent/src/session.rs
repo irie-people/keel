@@ -1,23 +1,23 @@
 //! The session: what it is built from, how it starts or resumes, its event
 //! log and what it reports about itself.
 
+use crate::log::Log;
 use keel_core::context::ContextBudget;
-use keel_core::event::{self, Event, EventKind, InputOrigin, TurnEnd};
+use keel_core::event::{self, Event, EventKind, TurnEnd};
 use keel_core::ids::{Seq, SessionId};
-use keel_core::message::{ContentBlock, Message, Role};
+use keel_core::message::Message;
 use keel_core::money::Usd;
 use keel_core::permission::{Approval, Approver, PermissionMode, PermissionPolicy};
 use keel_core::provider::Usage;
 use keel_core::provider::{Effort, ModelInfo, Provider, ProviderError, SystemBlock, ThinkingMode};
 use keel_core::store::{SessionMeta, SessionStore, StoreError};
-use keel_core::tool::{FileTracker, PathGuard, ToolRegistry};
+use keel_core::tool::{FileTracker, PathGuard, ToolRegistry, ToolSpec};
 use keel_core::{
-    CancellationToken, CheckpointError, Checkpointer, ContextEngine, HookRunner, Inbox,
-    RewindReport,
+    CancellationToken, CheckpointError, Checkpointer, ContextEngine, HookEvent, HookRunner, Inbox,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use serde_json::json;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use keel_core::EventSink;
@@ -43,9 +43,6 @@ impl ModeSwitch {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = mode;
     }
 }
-
-/// The result text for a call left unanswered when a session ended.
-const ENDED_MID_CALL: &str = "this call was interrupted when the session ended";
 
 /// Everything a session talks to. keel-cli builds these.
 #[derive(Clone)]
@@ -183,52 +180,11 @@ pub enum AgentError {
     Rewind(String),
 }
 
-/// The event log of a session: numbers persisted events, appends them to the
-/// store and passes every event to the sink, in order.
-pub(crate) struct Log {
-    store: Arc<dyn SessionStore>,
-    id: SessionId,
-    sink: EventSink,
-    /// The last persisted seq. Held across the append so the store, the seq
-    /// and the sink agree on the order even when tools run side by side.
-    seq: tokio::sync::Mutex<Seq>,
-    /// A copy of `seq` that ephemeral events read without waiting.
-    last: AtomicU64,
-}
-
-impl Log {
-    fn new(store: Arc<dyn SessionStore>, id: SessionId, sink: EventSink, seq: Seq) -> Self {
-        Self {
-            store,
-            id,
-            sink,
-            seq: tokio::sync::Mutex::new(seq),
-            last: AtomicU64::new(seq),
-        }
-    }
-
-    /// Persist one event: the next seq, the store, then the sink.
-    pub(crate) async fn persist(&self, kind: EventKind) -> Result<(), StoreError> {
-        let mut seq = self.seq.lock().await;
-        let event = Event::new(*seq + 1, kind);
-        self.store
-            .append(&self.id, std::slice::from_ref(&event))
-            .await?;
-        *seq = event.seq;
-        self.last.store(event.seq, Ordering::SeqCst);
-        (self.sink)(&event);
-        Ok(())
-    }
-
-    /// Show an ephemeral event, carrying the last persisted seq.
-    pub(crate) fn show(&self, kind: EventKind) {
-        let event = Event::new(self.last.load(Ordering::SeqCst), kind);
-        (self.sink)(&event);
-    }
-
-    pub(crate) fn session_id(&self) -> &SessionId {
-        &self.id
-    }
+/// What the hooks of the session's start add for the model.
+pub(crate) struct StartContext {
+    pub(crate) text: String,
+    /// The user message it went with, once it has.
+    pub(crate) sent: Option<Seq>,
 }
 
 /// One conversation with the model.
@@ -240,8 +196,18 @@ pub struct AgentSession {
     pub(crate) mode: PermissionMode,
     /// The mode a host asked for; `sync_mode` takes it up.
     pub(crate) switch: ModeSwitch,
-    /// Tools the user allowed for the rest of the session.
-    pub(crate) allowed_tools: BTreeSet<String>,
+    /// The tools the model is shown, the same for every request of the session
+    /// so that the prompt cache holds.
+    pub(crate) specs: Vec<ToolSpec>,
+    /// The tools the rules close, left out of `specs`.
+    pub(crate) hidden: BTreeSet<String>,
+    pub(crate) start_context: Option<StartContext>,
+    /// A hook at the session's start ended the turn that has not begun yet;
+    /// the line that tells the user.
+    pub(crate) stop_first: Option<String>,
+    /// The user was told that files may not come back.
+    pub(crate) checkpoint_warned: bool,
+    pub(crate) closed: bool,
     /// The context the last reply used (its input plus its output) and the
     /// number of messages once that reply was added.
     pub(crate) last_usage: Option<(u64, usize)>,
@@ -272,6 +238,13 @@ impl AgentSession {
             deps.sink.clone(),
             last_seq,
         ));
+        let (closed, specs): (Vec<ToolSpec>, Vec<ToolSpec>) = deps
+            .tools
+            .specs()
+            .into_iter()
+            .partition(|spec| deps.policy.hides(&spec.name));
+        let hidden: BTreeSet<String> = closed.into_iter().map(|spec| spec.name).collect();
+        let resumed = resume.is_some();
         let mut session = Self {
             session_cost: deps.model.pricing.map(|_| Usd::ZERO),
             mode: opts.mode,
@@ -280,7 +253,12 @@ impl AgentSession {
             opts,
             log,
             messages: Vec::new(),
-            allowed_tools: BTreeSet::new(),
+            specs,
+            hidden,
+            start_context: None,
+            stop_first: None,
+            checkpoint_warned: false,
+            closed: false,
             last_usage: None,
             session_usage: Usage::default(),
             turns: 0,
@@ -298,47 +276,42 @@ impl AgentSession {
             }
             Some(events) => {
                 session.replay(&events);
-                session.repair_dangling(ENDED_MID_CALL).await?;
+                session.answer_dangling(&events).await?;
             }
         }
+        session.fire_start(resumed).await?;
         Ok(session)
     }
 
-    /// Rebuild the state a resumed session needs from its events.
+    /// Rebuild the state a resumed session needs from its events. What was
+    /// spent counts whether or not it was rewound; the conversation and the
+    /// rules the user added are those still in force.
     fn replay(&mut self, events: &[Event]) {
-        let since = events
-            .iter()
-            .rposition(|e| matches!(e.kind, EventKind::Compacted { .. }))
-            .map_or(0, |i| i + 1);
-        self.messages = event::transcript(&events[since..]);
-        let mut asked: BTreeMap<&str, &str> = BTreeMap::new();
         for e in events {
-            match &e.kind {
-                EventKind::TurnEnded { usage, cost, .. } => {
-                    self.session_usage.add(usage);
-                    if let (Some(total), Some(c)) = (self.session_cost.as_mut(), cost) {
-                        *total += *c;
-                    }
-                    self.turns += 1;
+            if let EventKind::TurnEnded { usage, cost, .. } = &e.kind {
+                self.session_usage.add(usage);
+                if let (Some(total), Some(c)) = (self.session_cost.as_mut(), cost) {
+                    *total += *c;
                 }
-                EventKind::PermissionAsked { call_id, request } => {
-                    asked.insert(call_id, &request.tool);
-                }
-                EventKind::PermissionAnswered {
-                    call_id,
-                    approval: Approval::AllowAlways { .. },
-                } => {
-                    if let Some(tool) = asked.get(call_id.as_str()) {
-                        self.allowed_tools.insert((*tool).to_string());
-                    }
-                }
-                _ => {}
+                self.turns += 1;
             }
         }
+        let in_force = event::in_force(events);
+        for e in &in_force {
+            if let EventKind::PermissionAnswered {
+                approval: Approval::AllowAlways { rule: Some(rule) },
+                ..
+            } = &e.kind
+            {
+                self.allow_rule(rule);
+            }
+        }
+        self.rebuild(&in_force);
     }
 
     /// Persist an event, and add it to the conversation when it is a message.
-    pub(crate) async fn record(&mut self, kind: EventKind) -> Result<(), StoreError> {
+    /// Returns the event's seq.
+    pub(crate) async fn record(&mut self, kind: EventKind) -> Result<Seq, StoreError> {
         let message = match &kind {
             EventKind::UserMessage { message, .. } | EventKind::ToolResults { message } => {
                 Some(message.clone())
@@ -347,31 +320,11 @@ impl AgentSession {
             EventKind::SystemNote { text } => Some(Message::system(text.clone())),
             _ => None,
         };
-        self.log.persist(kind).await?;
+        let seq = self.log.persist(kind).await?;
         if let Some(m) = message {
             self.messages.push(m);
         }
-        Ok(())
-    }
-
-    /// When the conversation ends with tool calls that have no results (a
-    /// session that ended, or a turn whose future was dropped), answer each
-    /// with an error result saying `why`.
-    pub(crate) async fn repair_dangling(&mut self, why: &str) -> Result<(), StoreError> {
-        let Some(last) = self.messages.last() else {
-            return Ok(());
-        };
-        if last.role != Role::Assistant || !last.has_tool_use() {
-            return Ok(());
-        }
-        let results = last
-            .tool_uses()
-            .map(|(id, _, _)| ContentBlock::tool_result(id, why, true))
-            .collect();
-        self.record(EventKind::ToolResults {
-            message: Message::new(Role::User, results),
-        })
-        .await
+        Ok(seq)
     }
 
     /// The tokens the next request would fill: the last reply's real usage
@@ -383,72 +336,13 @@ impl AgentSession {
             Some((used, len)) if len <= self.messages.len() => {
                 used.saturating_add(context.estimate(&[], &self.messages[len..], &[]))
             }
-            _ => context.estimate(&self.opts.system, &self.messages, &self.deps.tools.specs()),
+            _ => context.estimate(&self.opts.system, &self.messages, &self.specs),
         }
-    }
-
-    /// Replace the conversation with the context engine's summary. Persists
-    /// `Compacted`, then each new message as a `UserMessage`, so a replay from
-    /// the last `Compacted` rebuilds exactly the new history.
-    pub(crate) async fn compact_now(
-        &mut self,
-        instructions: Option<&str>,
-        cancel: CancellationToken,
-    ) -> Result<(), AgentError> {
-        self.log.show(EventKind::Status {
-            text: "compacting the conversation".to_string(),
-        });
-        let compaction = self
-            .deps
-            .context
-            .compact(
-                &self.messages,
-                self.deps.provider.as_ref(),
-                &self.deps.model.id,
-                instructions,
-                cancel,
-            )
-            .await?;
-        self.log
-            .persist(EventKind::Compacted {
-                summary: compaction.summary.clone(),
-                messages_before: compaction.messages_before,
-                tokens_before: compaction.tokens_before,
-                tokens_after: compaction.tokens_after,
-                usage: compaction.usage,
-            })
-            .await?;
-        for message in &compaction.messages {
-            self.log
-                .persist(EventKind::UserMessage {
-                    message: message.clone(),
-                    origin: InputOrigin::Loop,
-                })
-                .await?;
-        }
-        self.messages = compaction.messages;
-        self.last_usage = None;
-        Ok(())
-    }
-
-    /// Compact the conversation now (the user's `/compact`), keeping what
-    /// `instructions` asks for. Nothing happens to an empty conversation.
-    pub async fn compact(
-        &mut self,
-        instructions: Option<String>,
-        cancel: CancellationToken,
-    ) -> Result<(), AgentError> {
-        self.flush_pending().await?;
-        self.repair_dangling(ENDED_MID_CALL).await?;
-        if self.messages.is_empty() {
-            return Ok(());
-        }
-        self.compact_now(instructions.as_deref(), cancel).await
     }
 
     /// Change the permission mode for the calls that follow. The change is
     /// recorded as `ModeChanged`, persisted at the start of the next
-    /// `run_turn` or `compact` (the store is async; this is not), so the log
+    /// `run_input` or `compact` (the store is async; this is not), so the log
     /// shows it before the prompt it applies to.
     pub fn set_mode(&mut self, mode: PermissionMode) {
         self.switch.set(mode);
@@ -474,29 +368,36 @@ impl AgentSession {
         self.deps.inbox.clone()
     }
 
-    /// Go back to just before the persisted event `to`, which must be a
-    /// user's prompt: the conversation is rebuilt without what came after
-    /// (the log keeps it, marked by a `Rewound` event), and with `files` the
-    /// work tree is put back to the checkpoint taken for that prompt's turn.
-    pub async fn rewind(&mut self, to: Seq, files: bool) -> Result<RewindReport, AgentError> {
-        let _ = (to, files);
-        Err(AgentError::Rewind(
-            "this build of keel cannot rewind yet".to_string(),
-        ))
-    }
-
     /// End the session: persist what is queued and run the `SessionEnd`
-    /// hooks. The session must not be used afterwards.
+    /// hooks, unless this is a subagent's (its end is `SubagentStop`). A second
+    /// call does nothing. The session must not be used afterwards.
     pub async fn close(&mut self) -> Result<(), AgentError> {
-        self.flush_pending().await?;
-        Ok(())
+        if std::mem::replace(&mut self.closed, true) {
+            return Ok(());
+        }
+        let flushed = self.flush_pending().await;
+        if self.is_subagent() {
+            return Ok(flushed?);
+        }
+        let reason = "other";
+        self.fire(
+            HookEvent::SessionEnd,
+            Some(reason),
+            || json!({"reason": reason}),
+            &CancellationToken::new(),
+        )
+        .await?;
+        Ok(flushed?)
     }
 
-    /// Persist the events `set_mode` queued.
+    /// Take up a mode change and persist the events that wait.
     pub(crate) async fn flush_pending(&mut self) -> Result<(), StoreError> {
         self.sync_mode();
-        for kind in std::mem::take(&mut self.pending) {
+        // Each leaves the queue once it is kept, so a store that fails, or a
+        // turn that is dropped, loses none.
+        while let Some(kind) = self.pending.first().cloned() {
             self.log.persist(kind).await?;
+            self.pending.remove(0);
         }
         Ok(())
     }

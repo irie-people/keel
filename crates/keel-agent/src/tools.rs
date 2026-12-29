@@ -1,19 +1,19 @@
-//! Running the tool calls of one assistant message: gating each call by the
-//! policy and the user, running the allowed ones, and collecting
-//! every result, in order, into one user message.
+//! Running the tool calls of one assistant message: each passes the gate, the
+//! allowed ones run, and every result, in order, goes into one user message.
 
+use crate::gate::{Call, Gated, Ready, TURN_ENDED};
+use crate::guard::{self, Print, Repeat};
+use crate::hooks::{because, context_note, millis};
 use crate::session::AgentSession;
+use crate::turn::TurnState;
 use keel_core::CancellationToken;
-use keel_core::event::EventKind;
+use keel_core::event::{EventKind, TurnEnd};
+use keel_core::hooks::{HookOutcome, HookVerdict};
 use keel_core::message::{ContentBlock, Message, Role, ToolResultContent};
-use keel_core::permission::{Approval, Decision, PermissionRequest, PolicyCall};
 use keel_core::store::StoreError;
-use keel_core::tool::{
-    AccessKind, ProgressSink, Tool, ToolContext, ToolError, ToolLimits, ToolOutput, validate_input,
-};
-use serde_json::Value;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use keel_core::tool::{AccessKind, ProgressSink, ToolContext, ToolError, ToolLimits, ToolOutput};
+use std::path::PathBuf;
+use std::time::Duration;
 
 /// The result for the last call of a reply the output limit cut.
 const CUT_CALL: &str =
@@ -22,41 +22,56 @@ const CUT_CALL: &str =
 /// The result for a call the user's interrupt stopped or kept from starting.
 const INTERRUPTED: &str = "interrupted by the user";
 
-/// One tool call of the reply.
-struct Call {
-    id: String,
-    name: String,
-    input: Value,
-}
+/// How long an interrupted call may take to stop what it started, such as a
+/// shell that ends its process group, before it is dropped.
+const GRACE: Duration = Duration::from_secs(5);
 
-/// What becomes of a call once it has been gated.
-enum Slot {
-    /// Answered without running.
-    Done(ToolOutput),
-    /// Allowed: run it.
-    Run {
-        tool: Arc<dyn Tool>,
-        access: AccessKind,
-        description: String,
-    },
-}
+/// What the model reads of a tool that gave nothing back.
+const NO_OUTPUT: &str = "(no output)";
 
-fn interrupted() -> ToolOutput {
+pub(crate) fn interrupted() -> ToolOutput {
     ToolOutput::error(INTERRUPTED).with_display("interrupted")
+}
+
+/// A call that has its answer.
+struct Finished {
+    /// What the model reads.
+    output: ToolOutput,
+    /// The call and what the tool itself gave, for the repeat guard. `None`
+    /// for a call that waits for something, which may well be made again.
+    print: Option<Print>,
+    /// A hook ended the turn at this call.
+    stop: bool,
+}
+
+impl Finished {
+    /// A call answered without running.
+    fn answered(call: &Call, output: ToolOutput, stop: bool) -> Self {
+        Self {
+            print: Some(Print::of(&call.name, &call.input, &output)),
+            output,
+            stop,
+        }
+    }
 }
 
 impl AgentSession {
     /// Gate and run every call of `reply`. Returns the one user message that
-    /// answers them all, in order, and whether the user interrupted. Under
-    /// `cut_last` the last call (cut by the output limit) is answered with an
-    /// error instead of running.
+    /// answers them all, in order, and why the turn ends here, if it does.
+    /// Under `cut_last` the last call (cut by the output limit) is answered
+    /// with an error instead of running.
+    ///
+    /// A call is judged only once the calls before it that change something
+    /// have run, so it meets the files, the mode and the hooks as they are by
+    /// then. Reads that follow each other run side by side.
     pub(crate) async fn run_calls(
         &mut self,
         reply: &Message,
         cut_last: bool,
+        t: &mut TurnState,
         cancel: &CancellationToken,
-    ) -> Result<(Message, bool), StoreError> {
-        let calls: Vec<Call> = reply
+    ) -> Result<(Message, Option<TurnEnd>), StoreError> {
+        let mut calls: Vec<Call> = reply
             .tool_uses()
             .map(|(id, name, input)| Call {
                 id: id.to_string(),
@@ -64,198 +79,176 @@ impl AgentSession {
                 input: input.clone(),
             })
             .collect();
-        let cwd = self.opts.meta.cwd.clone();
+        let count = calls.len();
+        let mut finished: Vec<Option<Finished>> = (0..count).map(|_| None).collect();
+        let mut reads: Vec<(usize, Ready)> = Vec::new();
 
-        let mut slots = Vec::with_capacity(calls.len());
-        for (i, call) in calls.iter().enumerate() {
-            let slot = if cancel.is_cancelled() {
-                Slot::Done(interrupted())
-            } else if cut_last && i + 1 == calls.len() {
-                Slot::Done(ToolOutput::error(CUT_CALL))
+        for i in 0..count {
+            let gated = if cancel.is_cancelled() {
+                Gated::Answered(interrupted())
+            } else if halted(&finished) {
+                Gated::Answered(ToolOutput::error(TURN_ENDED))
+            } else if cut_last && i + 1 == count {
+                Gated::Answered(ToolOutput::error(CUT_CALL))
             } else {
-                self.gate(call, &cwd, cancel).await?
+                self.gate(&mut calls[i], cancel).await?
             };
-            slots.push(slot);
-        }
-
-        let this = &*self;
-        let all_read = slots.iter().all(|s| match s {
-            Slot::Done(_) => true,
-            Slot::Run { access, .. } => *access == AccessKind::Read,
-        });
-        let outputs: Vec<ToolOutput> = if all_read {
-            futures::future::join_all(
-                calls
-                    .iter()
-                    .zip(slots)
-                    .map(|(call, slot)| this.settle(call, slot, &cwd, cancel)),
-            )
-            .await
-            .into_iter()
-            .collect::<Result<_, _>>()?
-        } else {
-            let mut out = Vec::with_capacity(calls.len());
-            for (call, slot) in calls.iter().zip(slots) {
-                out.push(this.settle(call, slot, &cwd, cancel).await?);
-            }
-            out
-        };
-
-        let content = calls
-            .iter()
-            .zip(outputs)
-            .map(|(call, output)| {
-                let mut content = output.content;
-                if content.is_empty() {
-                    content.push(ToolResultContent::text("(no output)"));
-                }
-                ContentBlock::ToolResult {
-                    tool_use_id: call.id.clone(),
-                    content,
-                    is_error: output.is_error,
-                }
-            })
-            .collect();
-        Ok((Message::new(Role::User, content), cancel.is_cancelled()))
-    }
-
-    /// Decide whether a call may run: it must name a tool, fit its schema,
-    /// and be allowed by the mode or the user.
-    async fn gate(
-        &mut self,
-        call: &Call,
-        cwd: &Path,
-        cancel: &CancellationToken,
-    ) -> Result<Slot, StoreError> {
-        let Some(tool) = self.deps.tools.get(&call.name) else {
-            let names = self.deps.tools.names();
-            let known = if names.is_empty() {
-                "there are no tools in this session".to_string()
-            } else {
-                format!("the tools are: {}", names.join(", "))
-            };
-            return Ok(Slot::Done(ToolOutput::error(format!(
-                "unknown tool {}; {known}",
-                call.name
-            ))));
-        };
-        if let Err(why) = validate_input(&tool.spec().input_schema, &call.input) {
-            return Ok(Slot::Done(ToolOutput::error(why)));
-        }
-        let access = tool.access(&call.input);
-        let paths = tool.paths(&call.input, cwd);
-        let description = tool.describe(&call.input);
-        let decision = self.deps.policy.evaluate(&PolicyCall {
-            tool: &call.name,
-            input: &call.input,
-            access,
-            paths: &paths,
-            cwd,
-            mode: self.mode,
-            contained: tool.contained(&call.input),
-        });
-        match decision {
-            Decision::Allow => {}
-            Decision::Deny { reason } => {
-                return Ok(Slot::Done(ToolOutput::error(format!(
-                    "not allowed: {reason}"
-                ))));
-            }
-            Decision::Ask if self.allowed_tools.contains(&call.name) => {}
-            Decision::Ask => {
-                let request = PermissionRequest {
-                    tool: call.name.clone(),
-                    description: description.clone(),
-                    access,
-                    input: call.input.clone(),
-                    call_id: Some(call.id.clone()),
-                    always: None,
-                };
-                self.log
-                    .persist(EventKind::PermissionAsked {
-                        call_id: call.id.clone(),
-                        request: request.clone(),
-                    })
-                    .await?;
-                let approver = self.deps.approver.clone();
-                let approval = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Ok(Slot::Done(interrupted())),
-                    a = approver.ask(&request) => a,
-                };
-                self.log
-                    .persist(EventKind::PermissionAnswered {
-                        call_id: call.id.clone(),
-                        approval: approval.clone(),
-                    })
-                    .await?;
-                match approval {
-                    Approval::AllowOnce => {}
-                    Approval::AllowAlways { .. } => {
-                        self.allowed_tools.insert(call.name.clone());
+            let done = match gated {
+                Gated::Answered(output) => Finished::answered(&calls[i], output, false),
+                Gated::Halted(output) => Finished::answered(&calls[i], output, true),
+                Gated::Ready(ready) if ready.access == AccessKind::Read => {
+                    // Not every read leaves the files alone: a subagent may
+                    // edit them.
+                    if ready.tool.changes_files(&calls[i].input) {
+                        self.checkpoint(t, cancel).await?;
                     }
-                    Approval::Deny { feedback } => {
-                        let feedback = feedback.trim();
-                        let text = if feedback.is_empty() {
-                            "The user declined this call.".to_string()
-                        } else {
-                            format!("The user declined this call: {feedback}")
-                        };
-                        return Ok(Slot::Done(ToolOutput::error(text)));
+                    reads.push((i, ready));
+                    continue;
+                }
+                Gated::Ready(ready) => {
+                    let waiting = std::mem::take(&mut reads);
+                    self.run_reads(&calls, waiting, &mut finished, cancel)
+                        .await?;
+                    if halted(&finished) {
+                        Finished::answered(&calls[i], ToolOutput::error(TURN_ENDED), false)
+                    } else {
+                        if ready.tool.changes_files(&calls[i].input) {
+                            self.checkpoint(t, cancel).await?;
+                        }
+                        self.execute(&calls[i], ready, cancel).await?
+                    }
+                }
+            };
+            finished[i] = Some(done);
+        }
+        self.run_reads(&calls, reads, &mut finished, cancel).await?;
+
+        let mut end = halted(&finished).then_some(TurnEnd::Stopped);
+        if cancel.is_cancelled() {
+            end = Some(TurnEnd::Interrupted);
+        }
+        let mut content = Vec::with_capacity(count);
+        for (call, done) in calls.into_iter().zip(finished.into_iter().flatten()) {
+            let mut output = done.output;
+            if end.is_none()
+                && let Some(print) = done.print
+            {
+                match t.guard.note(t.model_calls, print) {
+                    Repeat::Fine => {}
+                    Repeat::Tell => add_text(&mut output, guard::REPEATING),
+                    Repeat::Stop => {
+                        self.log.warn(guard::STUCK);
+                        end = Some(TurnEnd::Stuck);
                     }
                 }
             }
+            content.push(ContentBlock::ToolResult {
+                tool_use_id: call.id,
+                content: output.content,
+                is_error: output.is_error,
+            });
         }
-        Ok(Slot::Run {
-            tool,
-            access,
-            description,
-        })
+        Ok((Message::new(Role::User, content), end))
     }
 
-    /// The output of a gated call: its answer, or the result of running it.
-    async fn settle(
+    /// Run the reads that wait, side by side, each into its place.
+    async fn run_reads(
         &self,
-        call: &Call,
-        slot: Slot,
-        cwd: &Path,
+        calls: &[Call],
+        reads: Vec<(usize, Ready)>,
+        finished: &mut [Option<Finished>],
         cancel: &CancellationToken,
-    ) -> Result<ToolOutput, StoreError> {
-        match slot {
-            Slot::Done(output) => Ok(output),
-            Slot::Run {
-                tool, description, ..
-            } => self.execute(call, tool, description, cwd, cancel).await,
+    ) -> Result<(), StoreError> {
+        let running = reads.into_iter().map(|(i, ready)| async move {
+            let done = self.execute(&calls[i], ready, cancel).await?;
+            Ok::<_, StoreError>((i, done))
+        });
+        for result in futures::future::join_all(running).await {
+            let (i, done) = result?;
+            finished[i] = Some(done);
         }
+        Ok(())
     }
 
     /// Run one allowed call, with `ToolStarted` before and `ToolFinished`
-    /// after. A call the interrupt reaches before it starts never starts.
+    /// after, then the hooks. A call the interrupt reaches before it starts
+    /// never starts.
     async fn execute(
         &self,
         call: &Call,
-        tool: Arc<dyn Tool>,
-        description: String,
-        cwd: &Path,
+        ready: Ready,
         cancel: &CancellationToken,
-    ) -> Result<ToolOutput, StoreError> {
+    ) -> Result<Finished, StoreError> {
         if cancel.is_cancelled() {
-            return Ok(interrupted());
+            return Ok(Finished::answered(call, interrupted(), false));
         }
         self.log
             .persist(EventKind::ToolStarted {
                 call_id: call.id.clone(),
                 name: call.name.clone(),
                 input: call.input.clone(),
-                description,
+                description: ready.description,
             })
             .await?;
+        let ctx = self.tool_context(&call.id, cancel);
+        let started = tokio::time::Instant::now();
+        let result = {
+            // Dropped at the end of this block, and with it what still runs.
+            let mut running = ready.tool.call(call.input.clone(), &ctx);
+            tokio::select! {
+                biased;
+                r = &mut running => r,
+                _ = cancel.cancelled() => tokio::time::timeout(GRACE, running)
+                    .await
+                    .unwrap_or(Err(ToolError::Cancelled)),
+            }
+        };
+        let mut output = match result {
+            Ok(output) => output,
+            Err(ToolError::Cancelled) if cancel.is_cancelled() => interrupted(),
+            Err(e) => e.into_output(),
+        };
+        if output.content.is_empty() {
+            add_text(&mut output, NO_OUTPUT);
+        }
+        let polls = ready.tool.polls(&call.input);
+        let print = (!polls).then(|| Print::of(&call.name, &call.input, &output));
+        let mut output = self.fit(output, &call.id).await;
+        let duration_ms = millis(started.elapsed());
+        self.log
+            .persist(EventKind::ToolFinished {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                is_error: output.is_error,
+                duration_ms,
+                display: output.display.clone(),
+            })
+            .await?;
+
+        let mut hook = HookOutcome::default();
+        // An interrupted call has no result for a hook to look at.
+        if !cancel.is_cancelled() {
+            let text = output.text_content();
+            hook = self
+                .fire_post_tool(call, &text, output.is_error, duration_ms, cancel)
+                .await?;
+        }
+        apply_hooks(&mut output, &ready.notes, &hook);
+        Ok(Finished {
+            output,
+            print,
+            stop: hook.stop.is_some(),
+        })
+    }
+
+    /// What a call runs with.
+    fn tool_context(&self, call_id: &str, cancel: &CancellationToken) -> ToolContext {
         let log = self.log.clone();
-        let progress_id = call.id.clone();
-        let ctx = ToolContext {
+        let progress_id = call_id.to_string();
+        ToolContext {
             session_id: self.log.session_id().clone(),
-            call_id: call.id.clone(),
-            cwd: cwd.to_path_buf(),
+            call_id: call_id.to_string(),
+            cwd: self.opts.meta.cwd.clone(),
             cancel: cancel.child_token(),
             files: self.deps.files.clone(),
             limits: ToolLimits::default(),
@@ -268,30 +261,7 @@ impl AgentSession {
                     line: line.to_string(),
                 });
             }),
-        };
-        let started = tokio::time::Instant::now();
-        let result = tokio::select! {
-            biased;
-            r = tool.call(call.input.clone(), &ctx) => r,
-            _ = cancel.cancelled() => Err(ToolError::Cancelled),
-        };
-        let output = match result {
-            Ok(output) => output,
-            Err(ToolError::Cancelled) if cancel.is_cancelled() => interrupted(),
-            Err(e) => e.into_output(),
-        };
-        let output = self.fit(output, &call.id).await;
-        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.log
-            .persist(EventKind::ToolFinished {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                is_error: output.is_error,
-                duration_ms,
-                display: output.display.clone(),
-            })
-            .await?;
-        Ok(output)
+        }
     }
 
     /// Hold each text of `output` to the default limits, a last guard against
@@ -350,5 +320,37 @@ impl AgentSession {
                 None
             }
         }
+    }
+}
+
+/// Whether a hook ended the turn at a call that is answered already.
+fn halted(finished: &[Option<Finished>]) -> bool {
+    finished.iter().flatten().any(|done| done.stop)
+}
+
+/// Add a line of keel's or a hook's beside a result.
+pub(crate) fn add_text(output: &mut ToolOutput, text: &str) {
+    output.content.push(ToolResultContent::text(text));
+}
+
+/// Change a result as the hooks asked: `after`, the hooks that saw it, may
+/// replace it; what they and the hooks before the call (`notes`) add follows.
+fn apply_hooks(output: &mut ToolOutput, notes: &[String], after: &HookOutcome) {
+    if let Some(text) = &after.updated_output {
+        let text = match text.trim() {
+            "" => NO_OUTPUT.to_string(),
+            _ => ToolLimits::default().fit(text),
+        };
+        output.content = vec![ToolResultContent::text(text)];
+    }
+    for note in notes {
+        add_text(output, note);
+    }
+    if let Some(context) = &after.context {
+        add_text(output, &context_note(context));
+    }
+    if after.blocked || after.verdict == Some(HookVerdict::Deny) {
+        let objection = because("[keel] A hook objects to this result", &after.reason);
+        add_text(output, &objection);
     }
 }

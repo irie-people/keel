@@ -9,15 +9,29 @@
 //! ones go to the session store and to the sink, ephemeral ones to the sink
 //! only.
 //!
-//! Modules: `session` (start, resume, status, the event log), `turn` (the
-//! loop), `tools` (gating and running calls), `prompt` (the base system prompt
-//! and the environment block), `todo` (the `TodoWrite` tool) and `host` (a
+//! Modules: `session` (start, resume, status), `turn` (the
+//! loop), `stream` (one model call), `gate` (judges a call before it runs),
+//! `tools` (runs the calls of a reply), `hooks` (runs the user's hooks),
+//! `inbox` (what arrives while a turn runs), `compact` (the summary in place
+//! of a long conversation), `rewind` (checkpoints and going back), `guard`
+//! (notices a model that repeats itself), `repair` (answers calls that were cut
+//! off), `log` (the event log), `prompt` (the base system prompt and the
+//! environment block), `todo` (the `TodoWrite` tool) and `host` (a
 //! session behind the front-end contract, [`keel_core::SessionHost`]).
 #![forbid(unsafe_code)]
 
+mod compact;
+mod gate;
+mod guard;
+mod hooks;
 pub mod host;
+mod inbox;
+mod log;
 mod prompt;
+mod repair;
+mod rewind;
 mod session;
+mod stream;
 mod todo;
 mod tools;
 mod turn;

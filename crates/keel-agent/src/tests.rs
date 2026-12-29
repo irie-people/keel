@@ -1,4 +1,11 @@
-//! The loop's tests: keel-core's doubles, a paused clock, no sleeps.
+//! The loop's tests: keel-core's doubles, a paused clock, no sleeps. This file
+//! has the harness and the plain turns; the modules have the rest.
+
+mod cut_short;
+mod gate;
+mod hooks;
+mod mid_turn;
+mod rewind;
 
 use crate::*;
 use keel_core::event::{Event, EventKind, InputOrigin, TurnEnd};
@@ -17,7 +24,10 @@ use keel_core::tool::{
     AccessKind, InMemoryFileTracker, TodoStatus, Tool, ToolContext, ToolError, ToolOutput,
     ToolRegistry, ToolSpec,
 };
-use keel_core::{CancellationToken, Compaction, ContextEngine, Provider, util};
+use keel_core::{
+    CancellationToken, Checkpointer, Compaction, ContextEngine, HookRunner, PermissionPolicy,
+    Provider, ToolSource, util,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -190,11 +200,19 @@ struct Setup {
     model: ModelInfo,
     max_turns: u32,
     store: Arc<MemoryStore>,
+    /// What the session writes to in place of `store`, a double around it.
+    around: Option<Arc<dyn SessionStore>>,
     provider: Arc<ScriptedProvider>,
     meta: Option<SessionMeta>,
     resume: Option<Vec<Event>>,
+    policy: Arc<dyn PermissionPolicy>,
+    hooks: Arc<dyn HookRunner>,
+    checkpoints: Arc<dyn Checkpointer>,
+    sources: Vec<Arc<dyn ToolSource>>,
     dir: tempfile::TempDir,
 }
+
+type OnEvent = Box<dyn FnMut(&Event) + Send>;
 
 struct H {
     s: AgentSession,
@@ -203,6 +221,8 @@ struct H {
     approver: Arc<AutoApprover>,
     seen: Arc<Mutex<Vec<Event>>>,
     cancel_on_text: Arc<Mutex<Option<CancellationToken>>>,
+    /// Called with every event, as the sink gets it.
+    on_event: Arc<Mutex<Option<OnEvent>>>,
     dir: tempfile::TempDir,
 }
 
@@ -218,9 +238,14 @@ fn setup() -> Setup {
         model: model(),
         max_turns: 200,
         store: Arc::new(MemoryStore::new()),
+        around: None,
         provider: Arc::new(ScriptedProvider::new()),
         meta: None,
         resume: None,
+        policy: Arc::new(keel_core::ModePolicy),
+        hooks: Arc::new(keel_core::NoHooks),
+        checkpoints: Arc::new(keel_core::NoCheckpoints),
+        sources: Vec::new(),
         dir: tempfile::tempdir().unwrap(),
     }
 }
@@ -236,10 +261,15 @@ impl Setup {
         for t in self.tools {
             registry.register(t);
         }
+        for source in self.sources {
+            registry.add_source(source);
+        }
         let approver = Arc::new(AutoApprover::new(self.approval));
         let seen: Arc<Mutex<Vec<Event>>> = Arc::default();
         let cancel_on_text: Arc<Mutex<Option<CancellationToken>>> = Arc::default();
+        let on_event: Arc<Mutex<Option<OnEvent>>> = Arc::default();
         let sink: EventSink = {
+            let on_event = on_event.clone();
             let seen = seen.clone();
             let cancel_on_text = cancel_on_text.clone();
             Arc::new(move |e: &Event| {
@@ -248,6 +278,9 @@ impl Setup {
                 {
                     token.cancel();
                 }
+                if let Some(f) = on_event.lock().unwrap().as_mut() {
+                    f(e);
+                }
                 seen.lock().unwrap().push(e.clone());
             })
         };
@@ -255,15 +288,15 @@ impl Setup {
             provider: self.provider.clone(),
             model: self.model,
             tools: Arc::new(registry),
-            policy: Arc::new(keel_core::ModePolicy),
+            policy: self.policy,
             guard: Arc::new(keel_core::OpenGuard),
             approver: approver.clone(),
             context: Arc::new(TestContext),
-            store: self.store.clone(),
+            store: self.around.unwrap_or_else(|| self.store.clone()),
             files: Arc::new(InMemoryFileTracker::new()),
             sink,
-            hooks: Arc::new(keel_core::NoHooks),
-            checkpoints: Arc::new(keel_core::NoCheckpoints),
+            hooks: self.hooks,
+            checkpoints: self.checkpoints,
             inbox: keel_core::Inbox::new(),
         };
         let opts = SessionOptions {
@@ -283,6 +316,7 @@ impl Setup {
             approver,
             seen,
             cancel_on_text,
+            on_event,
             dir: self.dir,
         }
     }
@@ -306,6 +340,37 @@ impl H {
 
     fn kinds(&self) -> Vec<&'static str> {
         self.events().iter().map(|e| kind_name(&e.kind)).collect()
+    }
+
+    /// The warnings the user saw, in order.
+    fn warnings(&self) -> Vec<String> {
+        let seen = self.seen.lock().unwrap();
+        seen.iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::Warning { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The user messages of the log: their seq, origin and text.
+    fn said(&self) -> Vec<(u64, InputOrigin, String)> {
+        self.events()
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::UserMessage { message, origin } => Some((e.seq, origin, message.text())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Open the session again from its log, with what `setup` says.
+    async fn resume_with(&self, mut setup: Setup) -> H {
+        let (meta, events) = self.store.load(self.s.session_id()).await.unwrap();
+        setup.store = self.store.clone();
+        setup.meta = Some(meta);
+        setup.resume = Some(events);
+        setup.start().await
     }
 
     /// The tool results of the last ToolResults event: (id, text, is_error).
@@ -644,7 +709,7 @@ async fn ask_then_deny_gives_feedback_result() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ask_then_allow_always_skips_second_prompt() {
+async fn always_without_a_rule_allows_once() {
     let mut s = setup().tool(EchoTool::new(AccessKind::Execute));
     s.approval = Approval::AllowAlways { rule: None };
     let mut h = s.start().await;
@@ -659,11 +724,9 @@ async fn ask_then_allow_always_skips_second_prompt() {
     h.p.push(r);
     h.p.push_text("ok");
     h.turn("go").await;
-    h.p.push_tool_use("c", "echo", json!({"text": "3"}));
-    h.p.push_text("ok again");
-    h.turn("again").await;
-    assert_eq!(h.approver.asked().len(), 1);
-    assert_eq!(h.last_results(), [("c".into(), "3".into(), false)]);
+    assert_eq!(h.approver.asked().len(), 2);
+    assert!(h.last_results().iter().all(|r| !r.2));
+    assert!(h.warnings().iter().all(|w| !w.contains("always")));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1098,7 +1161,7 @@ async fn resume_replays_events_and_repairs_dangling_tool_use() {
         h.last_results(),
         [(
             "t1".into(),
-            "this call was interrupted when the session ended".into(),
+            "this call was interrupted before it ran".into(),
             true
         )]
     );
