@@ -91,14 +91,17 @@ pub fn short_compaction_prompt(instructions: Option<&str>) -> String {
 note and a summary, and whoever continues the work will see nothing else. The note is \
 already made. It holds every message of the user's word for word, the todo list, and the \
 names of the files read and changed. Do not repeat any of that. Write only what it cannot \
-know, in 400 words or fewer:
+know, in 500 words or fewer:
 
 1. Where the work stands: what is done, and how it was checked.
 2. Decisions, each with its reason, and what was tried and given up, with why.
-3. Facts found on the way that would cost time to find again: where things are, exact \
-names, numbers, commands and error messages.
-4. What is still open or broken.
-5. The next step: exactly what to do next.
+3. Facts found on the way that would cost time to find again: each place to change, by \
+file and line, with what stands there now; exact names, numbers, commands and error \
+messages.
+4. Rules the work must keep to, and the checks it must pass, where they came from \
+something you read.
+5. What is still open or broken.
+6. The next step: exactly what to do next.
 
 If the conversation begins with an earlier summary, carry over what still matters in it: \
 it goes away too. Copy paths, commands, error messages and numbers exactly. Leave out a \
