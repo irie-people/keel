@@ -1,9 +1,27 @@
 //! keel-acp: keel as an Agent Client Protocol agent.
 //!
-//! [`serve`] speaks ACP (JSON-RPC 2.0, one message per line) with one client
-//! and opens every session through a [`HostFactory`], the same door the
-//! terminal uses, so a session behaves alike whoever drives it.
+//! [`serve`] speaks ACP version 1 (JSON-RPC 2.0, one message per line) with
+//! one client and opens every session through a [`HostFactory`], the same door
+//! the terminal uses, so a session behaves alike whoever drives it.
+//!
+//! - `server`: which method does what, and the sessions that are open.
+//! - `session`: one open session: its turns, its modes, its end.
+//! - `link`: a session's way to the client: its id, its updates, its turn.
+//! - `updates`: keel's events as `session/update` notifications.
+//! - `calls`: how a tool call is shown: its kind, its files, its output.
+//! - `approve`: a permission question, put to the client.
+//! - `content`: a prompt's content blocks as keel's input.
+//! - `wire`: parameters, results and error codes.
 #![forbid(unsafe_code)]
+
+mod approve;
+mod calls;
+mod content;
+mod link;
+mod server;
+mod session;
+mod updates;
+mod wire;
 
 use keel_core::host::HostFactory;
 use std::path::PathBuf;
@@ -42,8 +60,6 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let _ = (hosts, opts, input, output);
-    Err(AcpError::Protocol(
-        "this build of keel does not speak ACP yet".to_string(),
-    ))
+    server::run(hosts, opts, input, output).await;
+    Ok(())
 }
