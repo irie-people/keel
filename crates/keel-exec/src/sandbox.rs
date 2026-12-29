@@ -123,6 +123,9 @@ impl Sandbox {
 
     /// A word for the model when a failure looks like the sandbox's doing.
     pub(crate) fn hint(&self, text: &str) -> Option<&'static str> {
+        if nested(text) {
+            return Some(NESTED);
+        }
         const SIGNS: &[&str] = &[
             "Operation not permitted",
             "Could not resolve host",
@@ -130,13 +133,37 @@ impl Sandbox {
             "Permission denied",
             "Network is unreachable",
         ];
-        SIGNS.iter().any(|s| text.contains(s)).then_some(
-            "\n[this ran in the sandbox: writes only in the working directory and temp folders, \
-             no network. If the task truly needs more, call Bash again with \"unsandboxed\": true, \
-             which asks the user]",
-        )
+        SIGNS.iter().any(|s| text.contains(s)).then_some(WAY_OUT)
     }
 }
+
+/// The words `sandbox-exec` prints when the kernel refuses to sandbox a
+/// process that is already sandboxed. A tool that had a subprocess sandboxed
+/// then reports that subprocess as broken rather than as what it was: a Swift
+/// build says its macro plugin server "produced malformed response" and gives
+/// no hint of the sandbox at all.
+const NESTED_SIGN: &str = "sandbox_apply";
+
+/// Whether a failure came from a sandbox inside this one, which macOS does
+/// not allow: there is nothing to open here, and no way to widen this profile
+/// would help. The command must turn its own sandbox off instead.
+fn nested(text: &str) -> bool {
+    text.contains(NESTED_SIGN)
+}
+
+const NESTED: &str = "\n[this ran in the sandbox, and the command tried to start a sandbox of its \
+     own inside it. macOS allows no sandbox inside another, so that one cannot start: the \
+     profile here is not too tight, and asking to run the command outside the sandbox will \
+     not help. Have the tool turn its own sandbox off instead, so this one still holds. For \
+     Swift that is \
+     `--disable-sandbox` on `swift build` or `swift test`, and \
+     `-Xswiftc -disable-sandbox` when a build passes flags on to the compiler, which is how \
+     a macro plugin server is run; other tools have a flag of the same kind. A macro or \
+     plugin error naming a plugin server, with nothing else to point at, is usually this.]";
+
+const WAY_OUT: &str = "\n[this ran in the sandbox: writes only in the working directory and temp \
+     folders, no network. If the task truly needs more, call Bash again with \"unsandboxed\": \
+     true, which asks the user]";
 
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
@@ -213,5 +240,73 @@ mod tests {
     #[test]
     fn paths_are_quoted() {
         assert_eq!(quoted(Path::new("/a \"b\"\\c")), r#""/a \"b\"\\c""#);
+    }
+
+    /// What a Swift build using a macro printed inside the profile: the kernel
+    /// refuses the sandbox swiftc starts for its plugin server, and the build
+    /// then blames the plugin server. Kept as it came, with the paths and the
+    /// toolchain out.
+    const SWIFT_MACRO_FAILURE: &str = "\
+error: 'app': Invalid manifest (compiled with: [\"swiftc\", ...])
+sandbox-exec: sandbox_apply: Operation not permitted";
+
+    const SWIFT_MACRO_PLUGIN_FAILURE: &str = "\
+sandbox-exec: sandbox_apply: Operation not permitted
+error: external macro implementation type 'Macros.Thing' could not be found for
+macro 'Thing()'; 'swift-plugin-server' produced malformed response";
+
+    #[test]
+    fn a_sandbox_inside_the_sandbox_gets_the_flags_and_not_the_way_out() {
+        let s = Sandbox::default();
+        for text in [SWIFT_MACRO_FAILURE, SWIFT_MACRO_PLUGIN_FAILURE] {
+            let hint = s.hint(text).expect("a hint");
+            assert!(hint.contains("--disable-sandbox"), "{hint}");
+            assert!(hint.contains("-Xswiftc -disable-sandbox"), "{hint}");
+            // Not the way out: this profile is not what stopped the build.
+            assert!(!hint.contains("unsandboxed"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_denial_still_offers_the_way_out() {
+        let hint = Sandbox::default()
+            .hint("cat: /secret/key: Operation not permitted")
+            .expect("a hint");
+        assert!(hint.contains("unsandboxed"), "{hint}");
+        assert!(!hint.contains("--disable-sandbox"), "{hint}");
+    }
+
+    #[test]
+    fn a_failure_that_is_not_the_sandboxs_gets_no_hint() {
+        assert!(Sandbox::default().hint("error: no such file").is_none());
+        // A plugin server that is simply broken cannot be told from one the
+        // kernel would not let start, so only the kernel's own line decides.
+        assert!(
+            Sandbox::default()
+                .hint("'swift-plugin-server' produced malformed response")
+                .is_none()
+        );
+    }
+
+    /// Writes the profile a command would run under, so a tool outside keel
+    /// can be tried in it: `KEEL_PROBE_CWD` says the working directory,
+    /// `KEEL_PROBE_OUT` where to write, and `target/probe.sb` under the
+    /// workspace is the default for both.
+    #[test]
+    #[ignore]
+    fn the_profile_of_a_probe() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cwd = std::env::var("KEEL_PROBE_CWD").unwrap_or_else(|_| root.display().to_string());
+        let out = std::env::var("KEEL_PROBE_OUT")
+            .unwrap_or_else(|_| root.join("target/probe.sb").display().to_string());
+        // A home that is not the working directory, so the profile is the one
+        // a command in a project gets.
+        let written = Sandbox {
+            home: PathBuf::from("/nonexistent"),
+            ..Sandbox::default()
+        }
+        .profile(Path::new(&cwd));
+        std::fs::write(&out, written).expect("the profile is written");
+        println!("wrote {out}");
     }
 }

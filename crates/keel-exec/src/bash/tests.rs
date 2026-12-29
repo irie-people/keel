@@ -208,6 +208,36 @@ async fn bash_scrubs_secret_env_and_sets_pager() {
     assert!(out.text_content().contains("CARGO_MANIFEST_DIR="));
 }
 
+/// A tool that sandboxes its own subprocesses cannot do it inside keel's
+/// sandbox, and the model must be told the tool's flag rather than sent to
+/// ask for a sandboxed command. Tried with `sandbox-exec` itself, which is
+/// what a Swift build ends up running.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn bash_hints_at_the_tool_flag_when_a_command_sandboxes_inside() {
+    if !crate::sandbox_available().await {
+        return; // Already inside a sandbox, which allows no second one.
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let t = BashTool::new(ExecOptions {
+        shell: Some(PathBuf::from("/bin/sh")),
+        sandbox: Some(Sandbox::default()),
+        ..ExecOptions::default()
+    });
+    let out = run(
+        &t,
+        json!({
+            "command": "sandbox-exec -p '(version 1)(allow default)' /usr/bin/true"
+        }),
+        &test_tool_context(dir.path()),
+    )
+    .await;
+    assert!(out.is_error, "{}", out.text_content());
+    let text = out.text_content();
+    assert!(text.contains("--disable-sandbox"), "{text}");
+    assert!(!text.contains("unsandboxed"), "{text}");
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn bash_sandbox_holds_writes_reads_and_network() {
