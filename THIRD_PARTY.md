@@ -31,7 +31,7 @@ one exception, `pin-project-lite`, kept in `tools/lock_age_allow.txt`).
 | `grep-regex` | 0.1.15 | 2026-11-22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/regex | the Grep tool (ripgrep's regex matcher) |
 | `grep-searcher` | 0.1.18 | 2026-11-22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/searcher | the Grep tool (ripgrep's searcher) |
 | `hex` | 0.4.3 | 2021-03-03 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex | hashes as text in checkpoints |
-| `htmd` | 0.6.1 | 2026-11-24 | Apache-2.0 | https://github.com/letmutex/htmd | HTML to Markdown for WebFetch |
+| `html5ever` | 0.40.1 | 2026-09-14 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | the HTML tokenizer under WebFetch's own converter |
 | `http` | 1.5.0 | 2026-07-29 | MIT OR Apache-2.0 | https://github.com/hyperium/http | header and status types shared with reqwest and axum |
 | `ignore` | 0.4.35 | 2026-11-22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore | directory walks that honour .gitignore |
 | `jiff` | 1.0.3 | 2026-11-24 | Unlicense OR MIT | https://github.com/BurntSushi/jiff | timestamps in events and session metadata |

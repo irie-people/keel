@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 keel-core.workspace = true
 async-trait.workspace = true
-htmd.workspace = true
+html5ever.workspace = true
 libc.workspace = true
 regex.workspace = true
 reqwest.workspace = true

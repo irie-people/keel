@@ -1,17 +1,24 @@
 #![forbid(unsafe_code)]
-//! keel-exec: process tools for keel. Today that is the `Bash` tool; the
-//! background-shell tools and `WebFetch` are not written yet
-//! (docs/HANDOFF.md §4, row 4).
+//! keel-exec: the tools that reach outside keel. `Bash` runs a command, now or
+//! in the background; `BashOutput` reads a background one; `WebFetch` reads a
+//! web page.
 
 mod bash;
+mod bash_output;
 mod output;
 mod sandbox;
+mod shells;
+mod text;
+mod web;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use bash::BashTool;
+pub use bash_output::BashOutputTool;
 pub use sandbox::{Sandbox, available as sandbox_available};
+pub use shells::{ShellInfo, Shells};
+pub use web::WebFetchTool;
 
 /// How the shell tools run commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +36,8 @@ pub struct ExecOptions {
     /// The sandbox commands run in. `None` runs them with all the user's
     /// powers, so a policy asks before each.
     pub sandbox: Option<Sandbox>,
+    /// Let `WebFetch` reach servers on this machine (loopback only).
+    pub web_allow_local: bool,
 }
 
 impl Default for ExecOptions {
@@ -50,25 +59,9 @@ impl Default for ExecOptions {
             .collect(),
             spill_dir: None,
             sandbox: None,
+            web_allow_local: false,
         }
     }
-}
-
-/// The background commands of one session. A clone is the same set.
-#[derive(Clone, Debug, Default)]
-pub struct Shells {
-    _private: (),
-}
-
-impl Shells {
-    /// How many background commands are still running.
-    pub fn running(&self) -> usize {
-        0
-    }
-
-    /// Stop every background command still running, each with its whole
-    /// process group. A session calls this when it closes.
-    pub async fn kill_all(&self) {}
 }
 
 /// What the caller keeps of the tools this crate registered.
@@ -80,8 +73,15 @@ pub struct ExecHandle {
 
 /// Add every tool of this crate to `registry`.
 pub fn register_all(registry: &mut keel_core::ToolRegistry, options: ExecOptions) -> ExecHandle {
-    registry.register(Arc::new(BashTool::new(options)));
-    ExecHandle::default()
+    let handle = ExecHandle::default();
+    let shells = handle.shells.clone();
+    registry.register(Arc::new(BashOutputTool::new(
+        shells.clone(),
+        options.spill_dir.clone(),
+    )));
+    registry.register(Arc::new(WebFetchTool::new(options.web_allow_local)));
+    registry.register(Arc::new(BashTool::new(options).with_shells(shells)));
+    handle
 }
 
 #[cfg(test)]
@@ -97,9 +97,32 @@ mod tests {
     }
 
     #[test]
-    fn register_all_adds_bash() {
+    fn register_all_adds_the_three_tools() {
         let mut r = keel_core::ToolRegistry::new();
         register_all(&mut r, ExecOptions::default());
-        assert_eq!(r.names(), vec!["Bash"]);
+        assert_eq!(r.names(), vec!["Bash", "BashOutput", "WebFetch"]);
+    }
+
+    #[test]
+    fn the_tool_specs_stay_within_their_token_caps() {
+        let mut r = keel_core::ToolRegistry::new();
+        register_all(&mut r, ExecOptions::default());
+        let tokens = |v: &serde_json::Value| keel_core::util::estimate_tokens(&v.to_string());
+        let spec = |name: &str| {
+            let spec = r.get(name).expect("registered").spec();
+            serde_json::to_value(spec).expect("json")
+        };
+        let bash = spec("Bash");
+        let mut without = bash.clone();
+        let properties = without["input_schema"]["properties"]
+            .as_object_mut()
+            .expect("properties");
+        assert!(properties.remove("run_in_background").is_some());
+        let added = tokens(&bash) - tokens(&without);
+        assert!(added <= 40, "run_in_background adds {added}");
+        let output = tokens(&spec("BashOutput"));
+        assert!(output <= 80, "BashOutput is {output}");
+        let fetch = tokens(&spec("WebFetch"));
+        assert!(fetch <= 90, "WebFetch is {fetch}");
     }
 }
