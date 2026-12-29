@@ -1,7 +1,7 @@
 //! Lines that start with a slash: which are keel's own commands, which are
 //! the session's, and what each of keel's own does.
 
-use super::{Flow, Leave, Repl, promise};
+use super::{Flow, Repl, promise};
 use crate::{rewind, show};
 use keel_core::CancellationToken;
 use keel_core::context::ContextBudget;
@@ -10,7 +10,6 @@ use keel_core::permission::PermissionMode;
 use keel_mcp::ServerState;
 use keel_tui::theme::Role;
 use keel_tui::{Watch, fmt_duration_ms, status_line};
-use std::process::ExitCode;
 
 /// keel's own commands: the name, what to type after it, what it does.
 const OWN: &[(&str, &str, &str)] = &[
@@ -117,7 +116,7 @@ impl Repl<'_> {
     /// Run one of keel's own commands.
     pub(super) async fn own(&mut self, name: &str, rest: &str) -> Flow {
         if name == "exit" {
-            return Flow::Leave(Leave::with(ExitCode::SUCCESS));
+            return Flow::Leave(self.left_at_prompt());
         }
         show::gap(self.console);
         match name {

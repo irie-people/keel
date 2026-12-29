@@ -15,6 +15,7 @@ use crate::signals::Interrupts;
 use keel_core::CancellationToken;
 use keel_core::context::ContextBudget;
 use keel_core::event::InputOrigin;
+use keel_core::hooks::EndReason;
 use keel_core::host::{HostFactory, OpenFrom, OpenRequest, SessionHost, UserInput};
 use keel_core::ids::CheckpointId;
 use keel_core::permission::{Approver, PermissionMode};
@@ -67,13 +68,17 @@ struct Leave {
     code: ExitCode,
     /// The user asked twice: do not wait long for the session to close.
     hurried: bool,
+    /// Why, as the session's last hooks are told.
+    reason: EndReason,
 }
 
 impl Leave {
+    /// Leave for a reason the hooks have no name of its own for.
     fn with(code: ExitCode) -> Self {
         Self {
             code,
             hurried: false,
+            reason: EndReason::Other,
         }
     }
 }
@@ -193,10 +198,10 @@ impl Repl<'_> {
                     queued.text
                 }
                 None => match self.ask(&prompt).await {
-                    Answer::Eof => return Leave::with(ExitCode::SUCCESS),
+                    Answer::Eof => return self.left_at_prompt(),
                     Answer::Interrupt => {
                         if last_interrupt.is_some_and(|at| at.elapsed() < TWICE) {
-                            return Leave::with(ExitCode::SUCCESS);
+                            return self.left_at_prompt();
                         }
                         last_interrupt = Some(Instant::now());
                         show::note(self.console, "Ctrl-C again to leave, or /exit.");
@@ -214,6 +219,20 @@ impl Repl<'_> {
             if let Flow::Leave(leave) = self.line(text, InputOrigin::Terminal).await {
                 return leave;
             }
+        }
+    }
+
+    /// The user left at the prompt: with `/exit`, Ctrl-D or Ctrl-C twice. At
+    /// a pipe nobody sat at one: the input ran out, or a line of it said so.
+    fn left_at_prompt(&self) -> Leave {
+        let reason = if self.tty {
+            EndReason::PromptInputExit
+        } else {
+            EndReason::Other
+        };
+        Leave {
+            reason,
+            ..Leave::with(ExitCode::SUCCESS)
         }
     }
 
@@ -283,8 +302,8 @@ impl Repl<'_> {
                         // session ends what it started.
                         show::note(self.console, "Leaving.");
                         return Flow::Leave(Leave {
-                            code: ExitCode::from(130),
                             hurried: true,
+                            ..Leave::with(ExitCode::from(130))
                         });
                     }
                     Typed::Interrupt => {
@@ -385,7 +404,8 @@ impl Repl<'_> {
         }
     }
 
-    /// End the session: its last hooks run and what it started stops.
+    /// End the session: its last hooks run, told why, and what it started
+    /// stops.
     async fn close(&mut self, leave: Leave) -> ExitCode {
         let wait = if leave.hurried {
             CLOSE_WAIT_HURRIED
@@ -393,7 +413,8 @@ impl Repl<'_> {
             CLOSE_WAIT
         };
         let turns = self.host.status().turns;
-        if tokio::time::timeout(wait, self.host.close()).await.is_err() {
+        let closing = self.host.close_for(leave.reason);
+        if tokio::time::timeout(wait, closing).await.is_err() {
             tracing::warn!("the session took too long to close");
         }
         if self.tty && turns > 0 {

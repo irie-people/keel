@@ -364,3 +364,37 @@ async fn leaving_closes_the_session_and_frees_it_for_another_keel() {
     assert_eq!(again.id(), id);
     again.close().await;
 }
+
+/// What a `SessionEnd` hook is told when `line` is said at the prompt and
+/// the session closes.
+async fn end_told(tty: bool, line: &str) -> serde_json::Value {
+    let lab = Lab::build(|project, _, flags| {
+        let file = project.with_file_name("hooks.json");
+        let told = project.with_file_name("told.json");
+        let settings = serde_json::json!({ "hooks": { "SessionEnd": [{ "hooks": [{
+            "type": "command",
+            "command": format!("cat > '{}'", told.display()),
+            "timeout": 60,
+        }]}]}});
+        std::fs::write(&file, settings.to_string()).unwrap();
+        flags.settings = vec![file];
+    });
+    let console = Console::recording(100, false);
+    let mut repl = seat(&lab, &console).await;
+    repl.tty = tty;
+    let Flow::Leave(leave) = say(&mut repl, line).await else {
+        panic!("{line} did not leave");
+    };
+    let _ = repl.close(leave).await;
+    let told = std::fs::read_to_string(lab.project.with_file_name("told.json")).unwrap();
+    serde_json::from_str(&told).unwrap()
+}
+
+#[tokio::test]
+async fn the_last_hooks_are_told_that_the_user_left_at_the_prompt() {
+    let told = end_told(true, "/exit").await;
+    assert_eq!(told["hook_event_name"], "SessionEnd");
+    assert_eq!(told["reason"], "prompt_input_exit");
+    // At a pipe nobody sat at a prompt: a line of the input said to leave.
+    assert_eq!(end_told(false, "/exit").await["reason"], "other");
+}
