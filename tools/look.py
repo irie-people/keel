@@ -37,8 +37,8 @@ def cells(text):
 
 
 def to_html(rows, theme):
-    ground, ink, muted, red, green, yellow, _, cyan = THEMES[theme]
-    colors = {"31": red, "32": green, "33": yellow, "36": cyan}
+    ground, ink, muted, red, green, yellow, accent, cyan = THEMES[theme]
+    colors = {"31": red, "32": green, "33": yellow, "35": accent, "36": cyan}
     out = []
     for row in rows:
         line, style = "", ""

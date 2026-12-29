@@ -33,16 +33,18 @@ pub enum Role {
 }
 
 impl Role {
-    /// The parameters of the escape sequence that starts it.
+    /// The parameters of the escape sequence that starts it: Roots' list for a
+    /// terminal (its tokens.json, `terminal.codes`), and a weight. No two of
+    /// its meanings share a colour, so green only ever says "done".
     fn code(self) -> &'static str {
         match self {
             Role::Text => "",
             Role::Strong => "1",
             Role::Emphasis => "3",
             Role::Quiet => "2",
-            Role::Accent => "1;32",
+            Role::Accent => "1;35",
             Role::Code => "36",
-            Role::Link => "4;36",
+            Role::Link => "4;35",
             Role::Good => "32",
             Role::Needs => "1;31",
             Role::Warning => "33",

@@ -101,7 +101,7 @@ fn colours_carry_the_roles() {
     let rows = md.push("## Now\n**b** `c`\n");
     assert_eq!(
         rows,
-        ["\x1b[1;32mNow\x1b[0m", "\x1b[1mb\x1b[0m \x1b[36mc\x1b[0m"]
+        ["\x1b[1;35mNow\x1b[0m", "\x1b[1mb\x1b[0m \x1b[36mc\x1b[0m"]
     );
 }
 
