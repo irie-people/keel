@@ -478,8 +478,8 @@ impl std::fmt::Display for ModelRef {
 /// The built-in aliases. Config `[aliases]` entries add to and override these.
 pub fn default_aliases() -> BTreeMap<String, String> {
     [
-        ("opus", "anthropic/claude-opus-5-5"),
-        ("sonnet", "anthropic/claude-sonnet-5-5"),
+        ("opus", "anthropic/claude-opus-5-6"),
+        ("sonnet", "anthropic/claude-sonnet-5-6"),
         ("haiku", "anthropic/claude-haiku-5-5"),
         ("fable", "anthropic/claude-fable-5-2"),
     ]
@@ -530,7 +530,7 @@ impl ProviderRegistry {
         &self.default_provider
     }
 
-    /// Resolve `opus`, `anthropic/claude-opus-5-5`, `ollama/qwen4:35b` or a bare
+    /// Resolve `opus`, `anthropic/claude-opus-5-6`, `ollama/qwen4:35b` or a bare
     /// model name. A prefix before the first `/` counts as a provider only if
     /// one is registered under that name (so OpenRouter-style `org/model` ids
     /// still work as bare names).
@@ -566,7 +566,9 @@ mod tests {
         reg.register(Arc::new(ScriptedProvider::named("anthropic")));
         reg.register(Arc::new(ScriptedProvider::named("ollama")));
         let (_, r) = reg.resolve("opus").unwrap();
-        assert_eq!(r.to_string(), "anthropic/claude-opus-5-5");
+        assert_eq!(r.to_string(), "anthropic/claude-opus-5-6");
+        let (_, r) = reg.resolve("sonnet").unwrap();
+        assert_eq!(r.to_string(), "anthropic/claude-sonnet-5-6");
         let (_, r) = reg.resolve("ollama/qwen4:35b").unwrap();
         assert_eq!(
             (r.provider.as_str(), r.model.as_str()),
