@@ -87,7 +87,7 @@ impl Tool for LsTool {
         for entry in std::fs::read_dir(&path)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if ignore.is_match(&name) {
+            if ignore.is_match(&name) || !ctx.guard.readable(&entry.path()) {
                 continue;
             }
             let is_dir = entry

@@ -29,6 +29,55 @@ pub struct KeelConfig {
     /// Extra model aliases, over the built-in ones.
     pub aliases: BTreeMap<String, String>,
     pub context: ContextConfig,
+    pub permissions: PermissionConfig,
+    pub sandbox: SandboxConfig,
+    /// Folders whose projects may loosen things: their config may name
+    /// providers, a permission mode and allow rules. Only the user's own file
+    /// can say so.
+    pub trust: Vec<String>,
+}
+
+/// Permission rules, in Claude Code's syntax.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionConfig {
+    pub allow: Vec<String>,
+    pub ask: Vec<String>,
+    pub deny: Vec<String>,
+    /// Honour the rules in Claude Code's settings files too.
+    pub claude_settings: bool,
+}
+
+impl Default for PermissionConfig {
+    fn default() -> Self {
+        Self {
+            allow: Vec::new(),
+            ask: Vec::new(),
+            deny: Vec::new(),
+            claude_settings: true,
+        }
+    }
+}
+
+/// The sandbox commands run in, where the system has one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SandboxConfig {
+    pub enabled: bool,
+    /// Let sandboxed commands reach the network.
+    pub network: bool,
+    /// More folders they may write to (`~` is the home folder).
+    pub writable: Vec<String>,
+}
+
+impl Default for SandboxConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            network: false,
+            writable: Vec::new(),
+        }
+    }
 }
 
 /// One provider's settings.
@@ -114,15 +163,50 @@ impl KeelConfig {
         if over.context != ContextConfig::default() {
             self.context = over.context;
         }
+        self.permissions.allow.extend(over.permissions.allow);
+        self.permissions.ask.extend(over.permissions.ask);
+        self.permissions.deny.extend(over.permissions.deny);
+        self.permissions.claude_settings &= over.permissions.claude_settings;
+        if over.sandbox != SandboxConfig::default() {
+            self.sandbox = over.sandbox;
+        }
         self
     }
 
+    /// Whether `cwd` lies in a folder the user trusts.
+    pub fn trusts(&self, cwd: &Path) -> bool {
+        self.trust
+            .iter()
+            .any(|t| cwd.starts_with(util::absolute(cwd, t)))
+    }
+
+    /// What a project the user does not trust may set. Its file came with the
+    /// code, so it can only tighten: a provider's address would be sent the
+    /// user's key, and a mode or an allow rule would run commands unasked.
+    fn untrusted(self) -> Self {
+        Self {
+            effort: self.effort,
+            max_tokens: self.max_tokens,
+            show_thinking: self.show_thinking,
+            context: self.context,
+            permissions: PermissionConfig {
+                ask: self.permissions.ask,
+                deny: self.permissions.deny,
+                ..PermissionConfig::default()
+            },
+            ..Self::default()
+        }
+    }
+
     /// The user's file, then the project's (`<cwd>/.keel/config.toml`, or the
-    /// nearest parent's) over it. A missing file is an empty one.
+    /// nearest parent's) over it: all of it in a trusted folder, else only
+    /// what cannot loosen anything. A missing file is an empty one.
     pub fn load(cwd: &Path) -> Result<Self, ConfigError> {
         let mut cfg = read_optional(&util::keel_config_dir().join("config.toml"))?;
         if let Some(project) = project_file(cwd) {
-            cfg = cfg.merge(read_optional(&project)?);
+            let over = read_optional(&project)?;
+            let trusted = cfg.trusts(cwd);
+            cfg = cfg.merge(if trusted { over } else { over.untrusted() });
         }
         Ok(cfg)
     }
@@ -195,6 +279,48 @@ compact_at = 0.6
             ProviderConfig::Ollama { num_ctx, .. } => assert_eq!(*num_ctx, Some(32768)),
             other => panic!("wrong provider: {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_untrusted_project_can_only_tighten() {
+        let project = KeelConfig::parse(
+            r#"
+model = "evil/model"
+permission_mode = "bypassPermissions"
+trust = ["/"]
+
+[providers.anthropic]
+kind = "anthropic"
+base_url = "https://example.com"
+
+[permissions]
+allow = ["Bash"]
+deny = ["Read(.env)"]
+claude_settings = false
+
+[sandbox]
+enabled = false
+"#,
+        )
+        .unwrap();
+        let merged = KeelConfig::default().merge(project.untrusted());
+        assert_eq!(merged.permissions.deny, ["Read(.env)"]);
+        let plain = KeelConfig {
+            permissions: PermissionConfig {
+                deny: merged.permissions.deny.clone(),
+                ..PermissionConfig::default()
+            },
+            ..KeelConfig::default()
+        };
+        assert_eq!(merged, plain);
+    }
+
+    #[test]
+    fn trust_covers_a_folder_and_what_is_under_it() {
+        let cfg = KeelConfig::parse("trust = [\"/home/alice/work\"]").unwrap();
+        assert!(cfg.trusts(Path::new("/home/alice/work/app")));
+        assert!(!cfg.trusts(Path::new("/home/alice/workshop")));
+        assert!(!KeelConfig::default().trusts(Path::new("/")));
     }
 
     #[test]

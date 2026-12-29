@@ -80,10 +80,11 @@ impl Tool for GlobTool {
             .compile_matcher();
         let cancel = ctx.cancel.clone();
         let walk_root = root.clone();
+        let guard = ctx.guard.clone();
         let mut found = tokio::task::spawn_blocking(move || {
             let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
             walk_files(&walk_root, &cancel, |p| {
-                if matcher.is_match(relative_display(&walk_root, p)) {
+                if matcher.is_match(relative_display(&walk_root, p)) && guard.readable(p) {
                     found.push((mtime(p), p.to_path_buf()));
                 }
                 true

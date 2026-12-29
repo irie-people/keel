@@ -1,7 +1,7 @@
 //! The `Bash` tool: run one shell command in the working directory.
 
-use crate::ExecOptions;
 use crate::output::{self, Exit};
+use crate::{ExecOptions, Sandbox};
 use keel_core::tool::ProgressSink;
 use keel_core::util::truncate_middle;
 use keel_core::{AccessKind, Tool, ToolContext, ToolError, ToolOutput, ToolSpec, async_trait};
@@ -46,6 +46,15 @@ says how much was cut. A command that runs longer than `timeout` \
 (milliseconds; default 120000, at most 600000) is stopped, together with \
 everything it started.";
 
+/// Added to the description while commands are sandboxed.
+const SANDBOX_NOTE: &str = "
+
+Commands run in a sandbox: they write only in the working directory, temp \
+folders and build caches, and reach no network but this machine. That is \
+enough for most work and runs without asking. When a command truly needs more, \
+such as installing a package, set `unsandboxed` to true; the user is asked \
+first.";
+
 /// Runs a shell command with a time limit and a scrubbed environment, and
 /// gives back its output laid out for the model.
 pub struct BashTool {
@@ -56,6 +65,11 @@ impl BashTool {
     /// A Bash tool that runs commands as `options` says.
     pub fn new(options: ExecOptions) -> Self {
         Self { options }
+    }
+
+    /// The sandbox this call runs in, unless it asked to go without.
+    fn sandbox_for(&self, unsandboxed: bool) -> Option<&Sandbox> {
+        self.options.sandbox.as_ref().filter(|_| !unsandboxed)
     }
 
     fn shell(&self) -> PathBuf {
@@ -92,6 +106,8 @@ struct Input {
     command: String,
     #[serde(default)]
     timeout: Option<u64>,
+    #[serde(default)]
+    unsandboxed: bool,
 }
 
 fn parse(input: &Value) -> Result<Input, ToolError> {
@@ -105,28 +121,38 @@ impl Tool for BashTool {
     }
 
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
-            "Bash",
-            DESCRIPTION,
-            json!({
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": "The command line to run."
-                    },
-                    "timeout": {
-                        "type": "integer",
-                        "description": "Milliseconds to allow; default 120000, at most 600000."
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Five to ten words saying what the command does, shown in the terminal."
-                    }
+        let mut description = DESCRIPTION.to_string();
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": "The command line to run."
                 },
-                "required": ["command"]
-            }),
-        )
+                "timeout": {
+                    "type": "integer",
+                    "description": "Milliseconds to allow; default 120000, at most 600000."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Five to ten words saying what the command does, shown in the terminal."
+                }
+            },
+            "required": ["command"]
+        });
+        if self.options.sandbox.is_some() {
+            description.push_str(SANDBOX_NOTE);
+            schema["properties"]["unsandboxed"] = json!({
+                "type": "boolean",
+                "description": "Run outside the sandbox, after asking the user."
+            });
+        }
+        ToolSpec::new("Bash", description, schema)
+    }
+
+    fn contained(&self, input: &Value) -> bool {
+        let unsandboxed = input.get("unsandboxed").is_some_and(|v| v != &json!(false));
+        self.sandbox_for(unsandboxed).is_some()
     }
 
     fn access(&self, _input: &Value) -> AccessKind {
@@ -150,10 +176,21 @@ impl Tool for BashTool {
         }
         let limit = ctx.limits.timeout(input.timeout.map(Duration::from_millis));
 
-        let mut cmd = Command::new(self.shell());
-        cmd.arg("-c")
-            .arg(&input.command)
-            .current_dir(&ctx.cwd)
+        let sandbox = self.sandbox_for(input.unsandboxed);
+        let mut cmd = match sandbox {
+            Some(s) => {
+                let (program, args) = s.wrap(&self.shell(), &input.command, &ctx.cwd);
+                let mut cmd = Command::new(program);
+                cmd.args(args);
+                cmd
+            }
+            None => {
+                let mut cmd = Command::new(self.shell());
+                cmd.arg("-c").arg(&input.command);
+                cmd
+            }
+        };
+        cmd.current_dir(&ctx.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -224,10 +261,15 @@ impl Tool for BashTool {
             }
         }
 
+        let hint = sandbox.filter(|_| is_error).and_then(|s| s.hint(&text));
+
         let max = ctx.limits.max_output_bytes;
         if text.len() > max {
             let spill = self.spill(&ctx.call_id, &text).await;
             text = output::cut(&text, max, spill.as_deref());
+        }
+        if let Some(hint) = hint {
+            text.push_str(hint);
         }
         let mut result = if is_error {
             ToolOutput::error(text)
@@ -560,7 +602,7 @@ mod tests {
         let t = BashTool::new(ExecOptions {
             shell: Some(PathBuf::from("/bin/sh")),
             scrub_env_prefixes: vec!["CARGO_MANIFEST_DIR".to_string()],
-            spill_dir: None,
+            ..ExecOptions::default()
         });
         let dir = tempfile::tempdir().expect("tempdir");
         let ctx = test_tool_context(dir.path());
@@ -573,6 +615,87 @@ mod tests {
         // Without the prefix the variable passes through.
         let out = run(&tool(), json!({ "command": "env" }), &ctx).await;
         assert!(out.text_content().contains("CARGO_MANIFEST_DIR="));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn bash_sandbox_holds_writes_reads_and_network() {
+        if !crate::sandbox_available().await {
+            return; // Already inside a sandbox, which allows no second one.
+        }
+        // Not a temp folder: those are open to every command.
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sandbox-test");
+        std::fs::create_dir_all(&base).expect("base");
+        let home = tempfile::tempdir_in(&base).expect("home");
+        let home = home.path().canonicalize().expect("canonical");
+        let project = home.join("project");
+        std::fs::create_dir_all(project.join(".git/hooks")).expect("project");
+        std::fs::create_dir(home.join("closed")).expect("closed");
+        std::fs::write(home.join("closed/key"), "hidden words").expect("key");
+        let t = BashTool::new(ExecOptions {
+            shell: Some(PathBuf::from("/bin/sh")),
+            sandbox: Some(Sandbox {
+                home: home.clone(),
+                unreadable: vec![format!("^{}/closed(/.*)?$", home.display())],
+                ..Sandbox::default()
+            }),
+            ..ExecOptions::default()
+        });
+        let ctx = test_tool_context(&project);
+        let sh = async |command: &str| run(&t, json!({ "command": command }), &ctx).await;
+
+        let out = sh("echo x > in.txt && cat in.txt && echo y > \"$TMPDIR/keel-sandbox-t\"").await;
+        assert!(!out.is_error, "{}", out.text_content());
+        for command in [
+            "echo x > ../out.txt",
+            "cat ../closed/key",
+            "cat ../clo*/key",
+            "sh -c 'cat ../closed/key'",
+            "echo x > .git/hooks/pre-commit",
+            "mkdir .claude",
+        ] {
+            let out = sh(command).await;
+            assert!(out.is_error, "{command}: {}", out.text_content());
+            assert!(!out.text_content().contains("hidden words"), "{command}");
+        }
+        assert!(
+            sh("echo x > ../out.txt")
+                .await
+                .text_content()
+                .contains("unsandboxed")
+        );
+        assert!(!home.join("out.txt").exists());
+
+        // This machine's ports answer; an address elsewhere does not. No
+        // packet leaves: the kernel refuses the connect call.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let near = sh(&format!("nc -z -w 2 127.0.0.1 {port}")).await;
+        assert!(!near.is_error, "{}", near.text_content());
+        assert!(sh("nc -z -w 2 192.0.2.1 80").await.is_error);
+
+        assert!(t.contained(&json!({ "command": "ls" })));
+        let free = json!({ "command": "echo x > ../out.txt", "unsandboxed": true });
+        assert!(!t.contained(&free));
+        assert!(!run(&t, free, &ctx).await.is_error);
+        assert!(home.join("out.txt").exists());
+    }
+
+    #[test]
+    fn bash_offers_the_way_out_only_from_a_sandbox() {
+        let spec = tool().spec();
+        assert!(spec.input_schema["properties"].get("unsandboxed").is_none());
+        assert!(!tool().contained(&json!({ "command": "ls" })));
+        let boxed = BashTool::new(ExecOptions {
+            sandbox: Some(Sandbox::default()),
+            ..ExecOptions::default()
+        });
+        assert!(boxed.spec().description.contains("sandbox"));
+        assert!(
+            boxed.spec().input_schema["properties"]
+                .get("unsandboxed")
+                .is_some()
+        );
     }
 
     #[tokio::test]

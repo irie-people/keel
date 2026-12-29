@@ -1,15 +1,17 @@
 #![forbid(unsafe_code)]
 //! keel-exec: process tools for keel. Today that is the `Bash` tool; the
-//! background-shell tools, the macOS sandbox and `WebFetch` are not written yet
+//! background-shell tools and `WebFetch` are not written yet
 //! (docs/HANDOFF.md §4, row 4).
 
 mod bash;
 mod output;
+mod sandbox;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use bash::BashTool;
+pub use sandbox::{Sandbox, available as sandbox_available};
 
 /// How the shell tools run commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +26,9 @@ pub struct ExecOptions {
     /// Where an output too long for the model is written whole, as
     /// `<call id>.txt`. `None` keeps no copy.
     pub spill_dir: Option<PathBuf>,
+    /// The sandbox commands run in. `None` runs them with all the user's
+    /// powers, so a policy asks before each.
+    pub sandbox: Option<Sandbox>,
 }
 
 impl Default for ExecOptions {
@@ -44,6 +49,7 @@ impl Default for ExecOptions {
             .map(|s| (*s).to_string())
             .collect(),
             spill_dir: None,
+            sandbox: None,
         }
     }
 }

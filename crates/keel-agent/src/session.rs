@@ -6,11 +6,11 @@ use keel_core::event::{self, Event, EventKind, InputOrigin, TurnEnd};
 use keel_core::ids::{Seq, SessionId};
 use keel_core::message::{ContentBlock, Message, Role};
 use keel_core::money::Usd;
-use keel_core::permission::{Approval, Approver, PermissionMode};
+use keel_core::permission::{Approval, Approver, PermissionMode, PermissionPolicy};
 use keel_core::provider::Usage;
 use keel_core::provider::{Effort, ModelInfo, Provider, ProviderError, SystemBlock, ThinkingMode};
 use keel_core::store::{SessionMeta, SessionStore, StoreError};
-use keel_core::tool::{FileTracker, ToolRegistry};
+use keel_core::tool::{FileTracker, PathGuard, ToolRegistry};
 use keel_core::{CancellationToken, ContextEngine};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -33,7 +33,11 @@ pub struct AgentDeps {
     pub model: ModelInfo,
     /// The tools the model may call.
     pub tools: Arc<ToolRegistry>,
-    /// Asks the user about calls the permission mode does not settle.
+    /// Decides which calls run, which are refused and which are asked about.
+    pub policy: Arc<dyn PermissionPolicy>,
+    /// Files a search leaves out of what it finds.
+    pub guard: Arc<dyn PathGuard>,
+    /// Asks the user about calls the policy does not settle.
     pub approver: Arc<dyn Approver>,
     /// Estimates the context and compacts it.
     pub context: Arc<dyn ContextEngine>,

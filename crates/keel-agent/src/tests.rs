@@ -254,6 +254,8 @@ impl Setup {
             provider: self.provider.clone(),
             model: self.model,
             tools: Arc::new(registry),
+            policy: Arc::new(keel_core::ModePolicy),
+            guard: Arc::new(keel_core::OpenGuard),
             approver: approver.clone(),
             context: Arc::new(TestContext),
             store: self.store.clone(),
@@ -1231,6 +1233,7 @@ fn environment_block_names_cwd_model_mode() {
         dir.path(),
         "claude-opus-5-5",
         PermissionMode::Plan,
+        false,
         "2026-12-21",
     );
     assert!(block.contains(&format!("Working directory: {}", dir.path().display())));
@@ -1240,7 +1243,13 @@ fn environment_block_names_cwd_model_mode() {
     assert!(block.contains(&format!("Platform: {}", std::env::consts::OS)));
     assert!(block.contains("Git repository: no"));
     std::fs::create_dir(dir.path().join(".git")).unwrap();
-    let block = environment_block(dir.path(), "m", PermissionMode::Default, "2026-12-21");
+    let block = environment_block(
+        dir.path(),
+        "m",
+        PermissionMode::Default,
+        false,
+        "2026-12-21",
+    );
     assert!(block.contains("Git repository: yes"));
 }
 

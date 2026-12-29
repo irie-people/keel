@@ -83,6 +83,12 @@ pub trait Tool: Send + Sync {
         Vec::new()
     }
 
+    /// Whether this call runs in a sandbox that holds its writes and its
+    /// network, so a policy may let it run without asking.
+    fn contained(&self, _input: &Value) -> bool {
+        false
+    }
+
     /// Run the call. Cancelling `ctx.cancel` must end it promptly with
     /// `Err(ToolError::Cancelled)`.
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;
@@ -180,6 +186,24 @@ pub struct ToolContext {
     pub files: Arc<dyn FileTracker>,
     pub limits: ToolLimits,
     pub progress: ProgressSink,
+    /// Files a search must leave out of what it finds.
+    pub guard: Arc<dyn PathGuard>,
+}
+
+/// Which files the tools may show. The gate refuses a call that names a closed
+/// file; this keeps a search of the folder above from finding one.
+pub trait PathGuard: Send + Sync {
+    fn readable(&self, path: &Path) -> bool;
+}
+
+/// Closes nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenGuard;
+
+impl PathGuard for OpenGuard {
+    fn readable(&self, _path: &Path) -> bool {
+        true
+    }
 }
 
 impl ToolContext {

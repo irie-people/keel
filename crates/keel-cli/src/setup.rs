@@ -12,13 +12,14 @@ use keel_core::provider::{
 use keel_core::store::{SessionMeta, SessionStore};
 use keel_core::tool::{InMemoryFileTracker, ToolRegistry};
 use keel_core::{Event, KeelConfig, ProviderConfig, async_trait, util};
-use keel_exec::ExecOptions;
+use keel_exec::{ExecOptions, Sandbox};
 use keel_ext::ExtOptions;
 use keel_openai::{OllamaProvider, OpenAiProvider};
+use keel_policy::{RuleList, RulePolicy, Sources};
 use keel_store::FileStore;
 use keel_tui::{Console, Renderer, TerminalApprover};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Everything the prompt loop needs.
@@ -119,38 +120,88 @@ pub fn providers(config: &KeelConfig) -> anyhow::Result<Providers> {
     })
 }
 
-/// The model to use when nothing names one: `opus` when Claude credentials
-/// are likely, else the first local model Ollama serves (a `qwen` first).
-async fn default_model(providers: &Providers, console: &Console) -> anyhow::Result<String> {
+/// The model to use when nothing names one, local first: the one Ollama has
+/// loaded, else the first it has that can call tools, else `opus` when there
+/// are Claude credentials.
+async fn default_model(providers: &Providers) -> anyhow::Result<String> {
+    let mut why = "no ollama provider is configured".to_string();
+    if let Some(ollama) = providers.ollamas.get("ollama") {
+        let loaded = ollama.loaded().await.unwrap_or_default();
+        match ollama.list_models().await {
+            Ok(models) => {
+                let known = models.iter().map(|m| m.id.clone());
+                for id in loaded.into_iter().map(|(id, _)| id).chain(known) {
+                    if ollama.discover(&id).await.is_ok_and(|m| m.supports_tools) {
+                        return Ok(format!("ollama/{id}"));
+                    }
+                }
+                why = "Ollama has no model that can call tools".to_string();
+            }
+            Err(e) => why = e.to_string(),
+        }
+    }
     if keel_anthropic::has_credential_hint(&providers.api_key_env) {
         return Ok("opus".to_string());
     }
-    let Some(ollama) = providers.ollamas.get("ollama") else {
-        bail!("no model given and no ollama provider configured");
-    };
-    let models = ollama.list_models().await.map_err(|e| {
-        anyhow!(
-            "no model given, no Claude credentials and no local models: {e}. \
-             Set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN, run `ant auth login`, \
-             or start Ollama (`ollama serve`) and pull a model"
-        )
-    })?;
-    let pick = models
-        .iter()
-        .find(|m| m.id.starts_with("qwen"))
-        .or_else(|| models.first())
-        .ok_or_else(|| {
-            anyhow!(
-                "no model given, no Claude credentials and Ollama has no models: \
-                 set ANTHROPIC_API_KEY, run `ant auth login`, or `ollama pull` a model"
-            )
-        })?;
-    let spec = format!("ollama/{}", pick.id);
-    console.write_err(&format!(
-        "keel: no Claude credentials ({}, ANTHROPIC_AUTH_TOKEN or `ant auth login`): using {spec}\n",
+    bail!(
+        "no model given and none found: {why}. Name one with --model or `model` in \
+         keel's config, pull one with `ollama pull`, or set {}",
         providers.api_key_env
-    ));
-    Ok(spec)
+    )
+}
+
+/// The user's rules, and the sandbox commands run in. A rule that cannot be
+/// read stops keel: it may be the one that closes something.
+async fn rules_and_sandbox(
+    cli: &Cli,
+    config: &KeelConfig,
+    cwd: &Path,
+    home: &Path,
+) -> anyhow::Result<(Arc<RulePolicy>, Option<Sandbox>, Vec<String>)> {
+    for file in &cli.settings {
+        if !file.is_file() {
+            bail!("--settings: there is no file {}", file.display());
+        }
+    }
+    let rules = keel_policy::load(&Sources {
+        home: home.to_path_buf(),
+        cwd: cwd.to_path_buf(),
+        own: RuleList {
+            allow: config.permissions.allow.clone(),
+            ask: config.permissions.ask.clone(),
+            deny: config.permissions.deny.clone(),
+        },
+        claude: config.permissions.claude_settings,
+        extra: cli.settings.clone(),
+        trust_project: config.trusts(cwd),
+    })
+    .context("the permission rules")?;
+    let notes = rules.notes.clone();
+    let policy = Arc::new(RulePolicy::new(rules, home.to_path_buf()));
+    let wanted = config.sandbox.enabled && !cli.no_sandbox;
+    if !wanted || !keel_exec::sandbox_available().await {
+        return Ok((policy, None, notes));
+    }
+    // Caches that builds fill, and nothing that runs by itself later.
+    let caches = [
+        "Library/Caches",
+        ".cache",
+        ".cargo/registry",
+        ".cargo/git",
+        "go/pkg",
+        ".npm/_cacache",
+    ];
+    let mut writable: Vec<PathBuf> = caches.iter().map(|c| home.join(c)).collect();
+    let more = config.sandbox.writable.iter();
+    writable.extend(more.map(|w| util::absolute(cwd, w)));
+    let sandbox = Sandbox {
+        writable,
+        unreadable: policy.unreadable(),
+        unwritable: policy.unwritable(),
+        network: config.sandbox.network,
+        home: home.to_path_buf(),
+    };
+    Ok((policy, Some(sandbox), notes))
 }
 
 /// Denies every question: for print mode and pipes, where nobody can answer.
@@ -193,7 +244,7 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
         (Some(flag), _, _) => flag.clone(),
         (None, Some((meta, _)), _) => meta.model.clone(),
         (None, None, Some(cfg)) => cfg.clone(),
-        (None, None, None) => default_model(&providers, &console).await?,
+        (None, None, None) => default_model(&providers).await?,
     };
     let (provider, model_ref) = providers.registry.resolve(&spec)?;
     let model_spec = model_ref.to_string();
@@ -241,10 +292,15 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
 
     // The system prompt: keel's own text, the project's instruction files,
     // then the environment. The first two are byte-stable and cached.
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    let (policy, sandbox, notes) = rules_and_sandbox(cli, &config, &cwd, &home).await?;
+    for note in notes {
+        console.write_err(&format!("keel: {note}\n"));
+    }
     let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     let mut system = vec![SystemBlock::cached(keel_agent::base_system_prompt())];
     let ext = ExtOptions {
-        home: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+        home,
         keel_config_dir: util::keel_config_dir(),
         max_chars: 40_000,
     };
@@ -256,6 +312,7 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
         &cwd,
         &model_spec,
         mode,
+        sandbox.is_some(),
         &today,
     )));
 
@@ -266,6 +323,7 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
         &mut tools,
         ExecOptions {
             spill_dir: Some(spill_dir.clone()),
+            sandbox,
             ..ExecOptions::default()
         },
     );
@@ -288,6 +346,8 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
         provider,
         model: info,
         tools: Arc::new(tools),
+        policy: policy.clone(),
+        guard: policy,
         approver,
         context: Arc::new(DefaultContextEngine::new(config.context.clone())),
         store,

@@ -1,8 +1,7 @@
 //! Permissions: which tool calls run unasked, which ask, which are refused.
 //!
-//! This round the policy is the permission mode alone (`decide`). Claude
-//! Code's rule syntax (`Bash(git status:*)`, `Edit(src/**)`) is planned for
-//! keel-policy and will sit in front of the mode.
+//! The permission mode alone is [`decide_call`]; a [`PermissionPolicy`] may
+//! put rules in front of it (keel-policy does, in Claude Code's syntax).
 
 use crate::tool::AccessKind;
 use async_trait::async_trait;
@@ -129,6 +128,35 @@ pub fn decide_call(
         return Decision::Ask;
     }
     decision
+}
+
+/// A call as a policy sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct PolicyCall<'a> {
+    pub tool: &'a str,
+    pub input: &'a Value,
+    pub access: AccessKind,
+    /// The files the call names, absolute and clean.
+    pub paths: &'a [PathBuf],
+    pub cwd: &'a Path,
+    pub mode: PermissionMode,
+    /// The call runs in a sandbox that holds its writes and its network.
+    pub contained: bool,
+}
+
+/// Decides about a call before anyone is asked.
+pub trait PermissionPolicy: Send + Sync {
+    fn evaluate(&self, call: &PolicyCall<'_>) -> Decision;
+}
+
+/// The permission mode and nothing else.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ModePolicy;
+
+impl PermissionPolicy for ModePolicy {
+    fn evaluate(&self, call: &PolicyCall<'_>) -> Decision {
+        decide_call(call.mode, call.access, call.paths, call.cwd)
+    }
 }
 
 /// The user's answer to a request.

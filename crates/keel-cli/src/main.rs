@@ -28,14 +28,23 @@ pub struct Cli {
     pub task: Vec<String>,
 
     /// The model: an alias (opus, sonnet, haiku, fable), provider/model
-    /// (ollama/qwen4:35b) or a model id. Default: opus with Claude
-    /// credentials, else the first local Ollama model.
+    /// (ollama/qwen4:35b) or a model id. Default: the config's, else the
+    /// local model Ollama has loaded, else its first, else opus.
     #[arg(short, long, env = "KEEL_MODEL", value_name = "SPEC")]
     pub model: Option<String>,
 
     /// default, acceptEdits, plan or bypassPermissions.
     #[arg(long = "permission-mode", value_name = "MODE")]
     pub permission_mode: Option<String>,
+
+    /// One more settings file with permission rules, in the form of Claude
+    /// Code's settings.json. May be given more than once.
+    #[arg(long, value_name = "FILE")]
+    pub settings: Vec<std::path::PathBuf>,
+
+    /// Run commands without the sandbox: each one then needs a yes or a rule.
+    #[arg(long)]
+    pub no_sandbox: bool,
 
     /// How hard the model thinks: low, medium, high, xhigh or max.
     #[arg(long, value_name = "LEVEL")]

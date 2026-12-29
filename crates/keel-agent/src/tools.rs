@@ -1,12 +1,12 @@
 //! Running the tool calls of one assistant message: gating each call by the
-//! permission mode and the user, running the allowed ones, and collecting
+//! policy and the user, running the allowed ones, and collecting
 //! every result, in order, into one user message.
 
 use crate::session::AgentSession;
 use keel_core::CancellationToken;
 use keel_core::event::EventKind;
 use keel_core::message::{ContentBlock, Message, Role, ToolResultContent};
-use keel_core::permission::{Approval, Decision, PermissionRequest, decide_call};
+use keel_core::permission::{Approval, Decision, PermissionRequest, PolicyCall};
 use keel_core::store::StoreError;
 use keel_core::tool::{
     AccessKind, ProgressSink, Tool, ToolContext, ToolError, ToolLimits, ToolOutput, validate_input,
@@ -145,7 +145,16 @@ impl AgentSession {
         let access = tool.access(&call.input);
         let paths = tool.paths(&call.input, cwd);
         let description = tool.describe(&call.input);
-        match decide_call(self.mode, access, &paths, cwd) {
+        let decision = self.deps.policy.evaluate(&PolicyCall {
+            tool: &call.name,
+            input: &call.input,
+            access,
+            paths: &paths,
+            cwd,
+            mode: self.mode,
+            contained: tool.contained(&call.input),
+        });
+        match decision {
             Decision::Allow => {}
             Decision::Deny { reason } => {
                 return Ok(Slot::Done(ToolOutput::error(format!(
@@ -248,6 +257,7 @@ impl AgentSession {
             cancel: cancel.child_token(),
             files: self.deps.files.clone(),
             limits: ToolLimits::default(),
+            guard: self.deps.guard.clone(),
             progress: ProgressSink::new(move |line| {
                 log.show(EventKind::ToolProgress {
                     call_id: progress_id.clone(),

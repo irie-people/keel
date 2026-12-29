@@ -222,6 +222,7 @@ impl Tool for GrepTool {
         let head_limit = input.head_limit;
         let cancel = ctx.cancel.clone();
         let walk_root = root.clone();
+        let guard = ctx.guard.clone();
 
         let lines = tokio::task::spawn_blocking(move || -> Vec<String> {
             let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
@@ -248,7 +249,7 @@ impl Tool for GrepTool {
                 files.push((mtime(&walk_root), walk_root.clone()));
             } else {
                 walk_files(&walk_root, &cancel, |p| {
-                    if accept(p) {
+                    if accept(p) && guard.readable(p) {
                         files.push((mtime(p), p.to_path_buf()));
                     }
                     true
@@ -477,5 +478,45 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ToolError::InvalidInput(_)));
+    }
+
+    /// Closes every file named `closed.txt`.
+    struct Closed;
+    impl keel_core::PathGuard for Closed {
+        fn readable(&self, path: &Path) -> bool {
+            !path.ends_with("closed.txt")
+        }
+    }
+
+    #[tokio::test]
+    async fn searches_leave_out_what_the_guard_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "open.txt", "needle", 1);
+        put(dir.path(), "sub/closed.txt", "needle", 1);
+        let mut ctx = test_tool_context(dir.path());
+        ctx.guard = std::sync::Arc::new(Closed);
+        let grep = GrepTool
+            .call(json!({"pattern": "needle"}), &ctx)
+            .await
+            .unwrap();
+        let glob = crate::GlobTool
+            .call(json!({"pattern": "**/*.txt"}), &ctx)
+            .await
+            .unwrap();
+        let sub = dir.path().join("sub");
+        let ls = crate::LsTool
+            .call(json!({"path": sub}), &ctx)
+            .await
+            .unwrap();
+        for out in [&grep, &glob, &ls] {
+            assert!(
+                !out.text_content().contains("closed.txt"),
+                "{}",
+                out.text_content()
+            );
+        }
+        assert!(
+            grep.text_content().contains("open.txt") && glob.text_content().contains("open.txt")
+        );
     }
 }

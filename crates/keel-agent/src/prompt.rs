@@ -61,9 +61,15 @@ numbers where they help (src/main.rs:42). No emoji, no flattery, no filler."
 }
 
 /// What the model should know about where it runs: the working directory,
-/// the platform, today's date, the model, the permission mode and whether
-/// the directory is a git repository.
-pub fn environment_block(cwd: &Path, model: &str, mode: PermissionMode, today: &str) -> String {
+/// the platform, today's date, the model, the permission mode, whether
+/// commands are `sandboxed` and whether the directory is a git repository.
+pub fn environment_block(
+    cwd: &Path,
+    model: &str,
+    mode: PermissionMode,
+    sandboxed: bool,
+    today: &str,
+) -> String {
     let git = if cwd.join(".git").exists() {
         "yes"
     } else {
@@ -71,6 +77,9 @@ pub fn environment_block(cwd: &Path, model: &str, mode: PermissionMode, today: &
     };
     let mode_note = match mode {
         PermissionMode::Default => "reads run; edits and commands ask the user first",
+        PermissionMode::AcceptEdits if sandboxed => {
+            "reads, edits inside the working directory and sandboxed commands run; the rest asks the user first"
+        }
         PermissionMode::AcceptEdits => {
             "reads and edits inside the working directory run; commands ask the user first"
         }

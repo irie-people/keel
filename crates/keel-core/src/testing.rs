@@ -428,6 +428,7 @@ pub fn test_tool_context(dir: &std::path::Path) -> ToolContext {
         files: Arc::new(InMemoryFileTracker::new()),
         limits: ToolLimits::default(),
         progress: ProgressSink::noop(),
+        guard: Arc::new(crate::tool::OpenGuard),
     }
 }
 

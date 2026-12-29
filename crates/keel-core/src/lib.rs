@@ -56,7 +56,8 @@ pub use ids::{CheckpointId, InvalidId, Seq, SessionId};
 pub use message::{ContentBlock, ImageSource, Message, Role, ToolResultContent, check_transcript};
 pub use money::{Pricing, Usd};
 pub use permission::{
-    Approval, Approver, Decision, PermissionMode, PermissionRequest, decide, decide_call,
+    Approval, Approver, Decision, ModePolicy, PermissionMode, PermissionPolicy, PermissionRequest,
+    PolicyCall, decide, decide_call,
 };
 pub use provider::{
     ModelInfo, ModelRequest, ModelResponse, Provider, ProviderError, ProviderRegistry, StopReason,
@@ -64,8 +65,8 @@ pub use provider::{
 };
 pub use store::{SessionMeta, SessionStore, StoreError};
 pub use tool::{
-    AccessKind, FileTracker, ProgressSink, Tool, ToolContext, ToolError, ToolLimits, ToolOutput,
-    ToolRegistry, ToolSpec,
+    AccessKind, FileTracker, OpenGuard, PathGuard, ProgressSink, Tool, ToolContext, ToolError,
+    ToolLimits, ToolOutput, ToolRegistry, ToolSpec,
 };
 
 /// keel's version, as recorded in session logs.
