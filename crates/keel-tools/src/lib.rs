@@ -2,6 +2,8 @@
 //! and `LS`. Each is a [`keel_core::Tool`]; [`register_all`] adds the six to a
 //! registry. `MultiEdit` and `ApplyPatch` are added only when asked for by name
 //! ([`register_extra`]), since each listed tool costs every request its schema.
+//! [`RecallTool`] searches past sessions; it needs the session store, so whoever
+//! has one registers it.
 //! Tool names follow Claude Code's so permission rules carry over.
 #![forbid(unsafe_code)]
 
@@ -13,6 +15,7 @@ mod ls;
 mod multi_edit;
 mod paths;
 mod read;
+mod recall;
 mod write;
 
 use std::sync::Arc;
@@ -24,6 +27,7 @@ pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use multi_edit::MultiEditTool;
 pub use read::ReadTool;
+pub use recall::RecallTool;
 pub use write::WriteTool;
 
 /// Add all six file tools to `registry`, replacing any of the same name.

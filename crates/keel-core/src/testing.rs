@@ -21,7 +21,7 @@ use crate::provider::{
     ModelInfo, ModelRequest, ModelResponse, Provider, ProviderError, ResponseStream, StopReason,
     StreamEvent, Usage,
 };
-use crate::store::{SessionMeta, SessionStore, StoreError};
+use crate::store::{SearchHit, SessionMeta, SessionStore, StoreError};
 use crate::tool::{
     AccessKind, InMemoryFileTracker, ProgressSink, Tool, ToolContext, ToolError, ToolLimits,
     ToolOutput, ToolSpec,
@@ -319,6 +319,30 @@ impl SessionStore for MemoryStore {
             .collect();
         metas.sort_by_key(|m| std::cmp::Reverse(m.created_at));
         Ok(metas)
+    }
+
+    /// The events whose stored form holds every word of `query`, in order.
+    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, StoreError> {
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+        let all = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut hits = Vec::new();
+        for (id, (meta, events)) in all.iter() {
+            for e in events {
+                let text = serde_json::to_string(&e.kind)
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if words.iter().all(|w| text.contains(w)) {
+                    hits.push(SearchHit {
+                        id: id.clone(),
+                        seq: e.seq,
+                        snippet: query.to_string(),
+                        title: meta.title.clone(),
+                    });
+                }
+            }
+        }
+        hits.truncate(limit);
+        Ok(hits)
     }
 }
 
