@@ -31,9 +31,13 @@ OpenAI-compatible servers, Ollama's native API included. Tried end to end on a
 local Ollama model, alone and as an Irie `+keel` session.
 
 Since 2026-12-29 it holds to permission rules and runs commands in a sandbox
-(below). Still stubs: `keel-mcp` (MCP clients and `keel acp`) and `keel-swarm`
-(subagents and worktrees); hooks are not written yet. The TUI is a line editor,
-not the ratatui viewport HANDOFF §4 describes. What comes next, and why, is in
+(below), and a session has the rest of what it needs: hooks in Claude Code's
+dialect, skills, slash commands and agents of your own, MCP servers, subagents
+through the `Task` tool (in a git worktree when asked), copies of the files to
+rewind to, search over the kept sessions, forks, JSON output for programs, and
+two ways to be driven by another program: `keel acp` for an editor and
+`keel mcp` for another agent. The TUI is a line editor, not the ratatui
+viewport HANDOFF §4 describes. What comes next, and why, is in
 [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Running
@@ -43,10 +47,21 @@ keel                      # a prompt; the default model is the config's, else
                           # the local one Ollama has loaded, else opus
 keel -m ollama/qwen4:35b-a3b-ud-q4_K_XL "explain this repo"
 keel -p "list the TODOs"  # print mode: answer on stdout, exit 0 when done
+keel -p --output-format json "list the TODOs"   # or stream-json, for programs
 keel --continue           # resume the newest session started here
-keel models               # the models keel knows, with windows and prices
+keel --fork ID            # start from a copy of a session
+keel rewind               # the prompts the newest session can go back to
+keel rewind 2             # back to before prompt 2, the files too
 keel sessions             # the sessions kept on this machine
+keel sessions parser bug  # those that say these words
+keel models               # the models keel knows, with windows and prices
+keel agents               # the agents a session can hand a task to
+keel acp                  # serve an editor (Agent Client Protocol) on stdio
+keel mcp                  # serve keel's sessions to another agent as MCP tools
 ```
+
+At the prompt, `/help` lists keel's own commands (`/rewind`, `/compact`,
+`/mode`, `/permissions`, `/hooks`, `/mcp`, `/skills` and more) beside yours.
 
 Claude models need `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ant auth
 login` (a Console account): keel never uses a Claude subscription, since

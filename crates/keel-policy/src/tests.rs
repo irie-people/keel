@@ -331,6 +331,21 @@ fn outside_the_sandbox_a_read_is_no_read_in_plan_mode_or_for_always() {
     assert_eq!(offered, None);
 }
 
+#[test]
+fn the_rules_come_back_as_they_were_written_and_the_sessions_apart() {
+    let c = case(
+        &["Bash(rm -rf:*)"],
+        &["Edit(src/**)"],
+        &["Read(~/notes/**)", "Bash(git status)"],
+    );
+    c.policy.allow_for_session("Bash(cat:*)").unwrap();
+    let written = c.policy.written();
+    assert_eq!(written.deny, ["Bash(rm -rf:*)"]);
+    assert_eq!(written.ask, ["Edit(src/**)"]);
+    assert_eq!(written.allow, ["Read(~/notes/**)", "Bash(git status)"]);
+    assert_eq!(c.policy.session_rules(), ["Bash(cat:*)"]);
+}
+
 mod always;
 mod narrow;
 mod second;

@@ -76,6 +76,146 @@ pub enum Watch {
     Eof,
 }
 
+/// What the keyboard brought while a turn ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// A whole line, typed by the user or sent by a host.
+    Line(String),
+    /// Ctrl-C.
+    Interrupt,
+    /// The input ended.
+    Eof,
+}
+
+/// Where the watch of a turn is inside an escape sequence. The keys that
+/// send one (arrows, function keys, a paste's marks) mean nothing while a
+/// turn runs, so their bytes are dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Escape {
+    None,
+    /// After ESC.
+    Began,
+    /// After ESC `[`, until a final byte.
+    Csi,
+    /// After ESC `O`: one more byte.
+    Ss3,
+}
+
+/// The keyboard during a turn. Each whole line is handed over when it is
+/// entered, so that the session can pass it to the model before its next
+/// request. Nothing is echoed: the turn's output owns the screen, and the
+/// caller shows a line once it has it. What is typed but not entered when
+/// the watch is dropped waits for the next prompt.
+pub struct TurnWatch {
+    /// The bytes of the line being typed.
+    pending: Vec<u8>,
+    /// Whole lines and key presses read but not handed over yet.
+    ready: VecDeque<Typed>,
+    escape: Escape,
+    // Last, so that `pending` reaches the backlog before what this leaves.
+    reader: ReaderGuard,
+}
+
+impl TurnWatch {
+    /// The next thing typed. Dropping the future loses nothing.
+    pub async fn next(&mut self) -> Typed {
+        loop {
+            if let Some(typed) = self.ready.pop_front() {
+                return typed;
+            }
+            match self.reader.rx.recv().await {
+                None | Some(Chunk::Eof) => return Typed::Eof,
+                Some(Chunk::Bytes(bytes)) => self.take(&bytes),
+            }
+        }
+    }
+
+    /// End the watch: the whole lines that were entered and not handed over,
+    /// oldest first. A line still being typed waits for the next prompt.
+    pub fn finish(mut self) -> Vec<String> {
+        while let Ok(chunk) = self.reader.rx.try_recv() {
+            if let Chunk::Bytes(bytes) = chunk {
+                self.take(&bytes);
+            }
+        }
+        std::mem::take(&mut self.ready)
+            .into_iter()
+            .filter_map(|typed| match typed {
+                Typed::Line(line) => Some(line),
+                Typed::Interrupt | Typed::Eof => None,
+            })
+            .collect()
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            match self.escape {
+                Escape::Began => {
+                    self.escape = match byte {
+                        b'[' => Escape::Csi,
+                        b'O' => Escape::Ss3,
+                        _ => Escape::None,
+                    };
+                    continue;
+                }
+                Escape::Csi => {
+                    if (0x40..=0x7e).contains(&byte) {
+                        self.escape = Escape::None;
+                    }
+                    continue;
+                }
+                Escape::Ss3 => {
+                    self.escape = Escape::None;
+                    continue;
+                }
+                Escape::None => {}
+            }
+            match byte {
+                0x03 => {
+                    self.pending.clear();
+                    self.ready.push_back(Typed::Interrupt);
+                }
+                b'\r' | b'\n' => {
+                    let line = String::from_utf8_lossy(&self.pending).trim().to_string();
+                    self.pending.clear();
+                    if !line.is_empty() {
+                        self.ready.push_back(Typed::Line(line));
+                    }
+                }
+                // Backspace: one character, which may be several bytes.
+                0x7f | 0x08 => {
+                    while let Some(last) = self.pending.pop() {
+                        if last & 0xc0 != 0x80 {
+                            break;
+                        }
+                    }
+                }
+                // Ctrl-U empties the line.
+                0x15 => self.pending.clear(),
+                0x1b => self.escape = Escape::Began,
+                b'\t' => self.pending.push(b' '),
+                byte if byte < 0x20 => {}
+                byte => self.pending.push(byte),
+            }
+        }
+    }
+}
+
+impl Drop for TurnWatch {
+    fn drop(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        let typed = std::mem::take(&mut self.pending);
+        self.reader
+            .inner
+            .backlog
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(Chunk::Bytes(typed));
+    }
+}
+
 /// A handle on the terminal; cheap to clone, safe to share.
 #[derive(Clone)]
 pub struct Console {
@@ -489,6 +629,22 @@ impl Console {
             }
         }
     }
+
+    /// Watch the keyboard while a turn runs and take each line entered
+    /// meanwhile. Bracketed paste stays off, as during any turn: a host
+    /// reads that as "not at the prompt", and one line still goes through.
+    /// The terminal is put in raw mode, as at the prompt: a turn started
+    /// from the command line runs before any prompt was shown, and Ctrl-C
+    /// must come as a key and nothing typed be echoed over the turn's rows.
+    pub fn watch_turn(&self) -> TurnWatch {
+        self.enable_raw();
+        TurnWatch {
+            pending: Vec::new(),
+            ready: VecDeque::new(),
+            escape: Escape::None,
+            reader: self.register(false),
+        }
+    }
 }
 
 impl Inner {
@@ -603,6 +759,50 @@ mod tests {
         c.inner.deliver(Chunk::Bytes(b"a\nb".to_vec()));
         c.inner.deliver(Chunk::Eof);
         assert_eq!(c.read_all().await, "a\nb");
+    }
+
+    #[tokio::test]
+    async fn a_line_typed_during_a_turn_is_handed_over_when_entered() {
+        let c = console();
+        let mut watch = c.watch_turn();
+        c.inner.deliver(Chunk::Bytes(b"use the oth".to_vec()));
+        c.inner.deliver(Chunk::Bytes(b"er file\rand th".to_vec()));
+        assert_eq!(watch.next().await, Typed::Line("use the other file".into()));
+        // The rest is not a line yet: it waits for the next prompt.
+        drop(watch);
+        c.inner.deliver(Chunk::Bytes(b"en stop\n".to_vec()));
+        assert_eq!(c.prompt("> ").await, Answer::Line("and then stop".into()));
+    }
+
+    #[tokio::test]
+    async fn the_watch_of_a_turn_reads_keys_as_a_line_editor_would() {
+        let c = console();
+        let mut watch = c.watch_turn();
+        // An arrow key, a backspace over a two-byte letter, Ctrl-U, a tab.
+        c.inner.deliver(Chunk::Bytes(
+            "ab\u{1b}[Dc\u{e9}\u{7f}d\r".as_bytes().to_vec(),
+        ));
+        assert_eq!(watch.next().await, Typed::Line("abcd".into()));
+        c.inner
+            .deliver(Chunk::Bytes(b"gone\x15kept\tit\r\n".to_vec()));
+        assert_eq!(watch.next().await, Typed::Line("kept it".into()));
+        // Ctrl-C drops what was typed and interrupts.
+        c.inner.deliver(Chunk::Bytes(b"half\x03".to_vec()));
+        assert_eq!(watch.next().await, Typed::Interrupt);
+        c.inner.deliver(Chunk::Eof);
+        assert_eq!(watch.next().await, Typed::Eof);
+    }
+
+    #[tokio::test]
+    async fn lines_entered_as_the_turn_ends_are_not_lost() {
+        let c = console();
+        let mut watch = c.watch_turn();
+        c.inner.deliver(Chunk::Bytes(b"one\rtwo\rthr".to_vec()));
+        assert_eq!(watch.next().await, Typed::Line("one".into()));
+        c.inner.deliver(Chunk::Bytes(b"ee\rfo".to_vec()));
+        assert_eq!(watch.finish(), ["two", "three"]);
+        c.inner.deliver(Chunk::Bytes(b"ur\n".to_vec()));
+        assert_eq!(c.prompt("> ").await, Answer::Line("four".into()));
     }
 
     #[test]

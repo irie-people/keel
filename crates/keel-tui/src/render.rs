@@ -358,6 +358,9 @@ impl Renderer {
                     self.console.end_live();
                     self.console.ensure_line_start();
                 }
+                // What stands under a turn is its caller's to space: a note
+                // that comes between two turns brings no empty line.
+                state.last = Block::Nothing;
             }
             EventKind::Warning { text } => self.note(state, "!", Role::Warning, text),
             EventKind::HookRan { event, message, .. } => {
@@ -553,6 +556,44 @@ mod tests {
         assert_eq!(fmt_duration_ms(450), "450ms");
         assert_eq!(fmt_duration_ms(3_210), "3.2s");
         assert_eq!(fmt_duration_ms(125_000), "2m05s");
+    }
+
+    #[test]
+    fn a_note_between_two_turns_brings_no_empty_line() {
+        let console = Console::recording(80, false);
+        let renderer = Renderer::new(console.clone(), false, false);
+        let show = |seq, kind| renderer.render(&Event::new(seq, kind));
+        show(1, EventKind::TurnStarted);
+        show(
+            0,
+            EventKind::TextDelta {
+                text: "All fixed.\n".to_string(),
+            },
+        );
+        show(
+            2,
+            EventKind::TurnEnded {
+                reason: TurnEnd::Completed,
+                usage: Usage::default(),
+                cost: None,
+                model_calls: 1,
+            },
+        );
+        let under_the_turn = console.recorded().len();
+        for seq in [3, 4] {
+            show(
+                seq,
+                EventKind::Rewound {
+                    to_seq: 1,
+                    files: false,
+                },
+            );
+        }
+        let note = "  · Went back: the talk is as it was, the files are not touched\n";
+        assert_eq!(
+            &console.recorded()[under_the_turn..],
+            format!("{note}{note}")
+        );
     }
 
     #[test]

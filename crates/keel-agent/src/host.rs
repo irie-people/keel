@@ -33,6 +33,10 @@ mod tests;
 /// the MCP servers it started.
 pub type Closer = Box<dyn FnOnce() -> BoxFuture<'static, ()> + Send>;
 
+/// Told each time the session's permission mode is set, so that whoever
+/// opened sessions under this one can pass the mode on to them.
+pub type ModeHook = Arc<dyn Fn(PermissionMode) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// What a host needs beside the session's own parts.
 pub struct HostParts {
     /// `provider/model`, as the status shows it.
@@ -41,6 +45,8 @@ pub struct HostParts {
     pub catalog: Arc<dyn Catalog>,
     /// Run in order when the session closes, after its last hooks.
     pub closers: Vec<Closer>,
+    /// Called after every `set_mode`.
+    pub on_mode: Option<ModeHook>,
 }
 
 impl HostParts {
@@ -50,6 +56,7 @@ impl HostParts {
             model_spec: model_spec.into(),
             catalog: Arc::new(EmptyCatalog),
             closers: Vec::new(),
+            on_mode: None,
         }
     }
 }
@@ -136,6 +143,7 @@ pub struct LiveHost {
     /// The cancel token of the call that holds the session, for `close`.
     running: Mutex<Option<CancellationToken>>,
     closers: Mutex<Vec<Closer>>,
+    on_mode: Option<ModeHook>,
 }
 
 /// The session, held by one call. Letting go brings the status up to date
@@ -183,6 +191,7 @@ impl LiveHost {
             closed: AtomicBool::new(false),
             running: Mutex::new(None),
             closers: Mutex::new(parts.closers),
+            on_mode: parts.on_mode,
         }))
     }
 
@@ -316,11 +325,31 @@ impl SessionHost for LiveHost {
         self.inbox.post(InboxItem::User(text));
     }
 
+    fn take_steers(&self) -> Vec<String> {
+        // A running turn reads its own inbox; taking from under it would
+        // turn words meant for this turn into the start of the next.
+        if self.busy.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let mut steers = Vec::new();
+        for item in self.inbox.drain() {
+            match item {
+                InboxItem::User(text) => steers.push(text),
+                // News of background work is the next turn's to read.
+                note @ InboxItem::Note(_) => self.inbox.post(note),
+            }
+        }
+        steers
+    }
+
     async fn set_mode(&self, mode: PermissionMode) -> Result<(), HostError> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(HostError::Closed);
         }
         self.switch.set(mode);
+        if let Some(pass_on) = &self.on_mode {
+            pass_on(mode).await;
+        }
         Ok(())
     }
 

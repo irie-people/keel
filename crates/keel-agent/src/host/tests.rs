@@ -145,6 +145,11 @@ struct H {
 }
 
 async fn start() -> H {
+    start_with(None).await
+}
+
+/// A host that tells `on_mode` of each change of mode.
+async fn start_with(on_mode: Option<ModeHook>) -> H {
     let provider = Arc::new(ScriptedProvider::new());
     let started = Arc::new(Notify::new());
     let stopped = Arc::new(AtomicBool::new(false));
@@ -189,6 +194,7 @@ async fn start() -> H {
         model_spec: "scripted/scripted-model".to_string(),
         catalog: Arc::new(Files::new()),
         closers: vec![closer],
+        on_mode,
     };
     let host = LiveHost::start(deps, opts, parts).await.unwrap();
     H {
@@ -335,6 +341,63 @@ async fn steering_and_the_mode_go_around_a_running_turn() {
             mode: PermissionMode::Plan
         }
     )));
+}
+
+#[tokio::test]
+async fn what_no_turn_read_is_handed_back_when_none_runs() {
+    let h = start().await;
+    h.host.steer("first".to_string());
+    h.inbox.post(InboxItem::Note("command 2 ended".to_string()));
+    h.host.steer("second".to_string());
+    assert_eq!(h.host.take_steers(), ["first", "second"]);
+    // News of keel's own waits for the next turn, and nothing is given twice.
+    assert!(h.host.take_steers().is_empty());
+    assert_eq!(
+        h.inbox.drain(),
+        [InboxItem::Note("command 2 ended".to_string())]
+    );
+}
+
+#[tokio::test]
+async fn a_running_turn_keeps_what_was_said_to_it() {
+    let h = start().await;
+    let (turn, cancel) = h.blocked_turn().await;
+    h.host.steer("use the other file".to_string());
+    // Taking it now would make the start of the next turn out of words meant
+    // for this one.
+    assert!(h.host.take_steers().is_empty());
+    assert!(!h.inbox.is_empty());
+    cancel.cancel();
+    turn.await.unwrap().unwrap();
+    // The turn was cut short before a request carried the line, so it is
+    // still there for whoever drives the session.
+    let left = h.host.take_steers();
+    assert!(left.is_empty() || left == ["use the other file"]);
+    assert!(h.inbox.is_empty());
+}
+
+#[tokio::test]
+async fn a_change_of_mode_is_passed_on() {
+    let passed: Arc<Mutex<Vec<PermissionMode>>> = Arc::default();
+    let hook: ModeHook = {
+        let passed = passed.clone();
+        Arc::new(move |mode| {
+            let passed = passed.clone();
+            Box::pin(async move { lock(&passed).push(mode) })
+        })
+    };
+    let h = start_with(Some(hook)).await;
+    h.host.set_mode(PermissionMode::Plan).await.unwrap();
+    h.host.set_mode(PermissionMode::Auto).await.unwrap();
+    assert_eq!(*lock(&passed), [PermissionMode::Plan, PermissionMode::Auto]);
+
+    // A closed host passes nothing on.
+    h.host.close().await;
+    assert_eq!(
+        h.host.set_mode(PermissionMode::Plan).await,
+        Err(HostError::Closed)
+    );
+    assert_eq!(lock(&passed).len(), 2);
 }
 
 #[tokio::test]

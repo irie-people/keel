@@ -24,6 +24,17 @@ impl RulePolicy {
         self.session().iter().map(|r| r.text.clone()).collect()
     }
 
+    /// The rules of the config and the settings files, as they were written,
+    /// for a person to read.
+    pub fn written(&self) -> crate::RuleList {
+        let texts = |rules: &[Rule]| rules.iter().map(|r| r.text.clone()).collect();
+        crate::RuleList {
+            allow: texts(&self.rules.allow),
+            ask: texts(&self.rules.ask),
+            deny: texts(&self.rules.deny),
+        }
+    }
+
     pub(crate) fn session(&self) -> MutexGuard<'_, Vec<Rule>> {
         // A list of rules is whole after any push, so a poisoned lock is too.
         self.session.lock().unwrap_or_else(PoisonError::into_inner)

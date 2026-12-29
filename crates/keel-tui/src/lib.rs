@@ -24,7 +24,7 @@ pub mod step;
 pub mod theme;
 
 pub use approve::TerminalApprover;
-pub use console::{Answer, Console, Watch};
+pub use console::{Answer, Console, TurnWatch, Typed, Watch};
 pub use editor::{InputEvent, LineEditor};
 pub use render::{
     Renderer, fmt_duration_ms, fmt_tokens, friendly_model, status_line, turn_line, welcome,
