@@ -5,6 +5,40 @@ with any provider, but lets first set it up for ourself using local irie";
 "local first mentality"; ideas from Claude Code, T3 Code and Crush; and "keel is
 independant of irie although used in irie".
 
+## The goal
+
+The owner, the same day: "my vision for keel in irie is the default harness to
+take place of claude code, with matched functional parody with adjustments we
+make like auto mode is default on, and i think i want to add agent db memorie
+stuff to help swarm and hive mind kind of operations, on top of building into
+the rust code iries skills for token effieciencies, handoffs, sub agent context
+usage, all the things the whole 9 yards".
+
+And: "keel will be free for all to use and be the new foundation irie is build
+on, then irie ui can get less girthy and we have room to make efficiency
+improvments in a plethera of areas as more options open to us".
+
+So keel is the engine, free under MIT or Apache-2.0, whole without Irie; and a
+host such as Irie is a view of it. What a host has to build round another
+harness today (reading its screen for its state, its transcripts for a handoff,
+a list of its costs) keel says itself, over one interface that any client can
+use. In this order:
+
+1. **Parity.** What we use in Claude Code, keel does. [PARITY.md](PARITY.md) is
+   the list, and what is still missing from it.
+2. **Our adjustments.** Auto mode is the default (built), rules and a sandbox in
+   place of a model that judges each command (built), local first.
+3. **What a host does today, built in:** handoffs, short compactions, recall, a
+   budget for subagents, a line for the model (rounds 6 and 7).
+4. **A hive:** a small shared record for agents that work together (round 8).
+5. **The switch** (round 9), one kind of session at a time.
+
+There is a date. Claude Code's auto mode asks a model before each command. On a
+local model that check is a prompt of about 40,000 tokens on the same server, and
+from 16 February 2027 Claude Code no longer sends it for models that are not
+Claude ([its own page](https://code.claude.com/docs/en/auto-mode-classifier-billing.md)).
+keel's auto mode asks no model at all. Local sessions should be on keel by then.
+
 ## Where it wins
 
 Most of the owner's sessions run a local model through Claude Code, whose prompt
@@ -57,6 +91,58 @@ on the same model.
    switch in mid-session that keeps the conversation, a notification when keel
    waits for an answer and its window is not in front, a permission prompt that
    does not cover what it is about. From Crush.
+
+6. **Nothing lost between contexts.** From Irie, measured there.
+   - *A handoff note made without a model:* the user's messages word for word,
+     open tasks, commands still running, files read and changed, where git
+     stands. All of it is in the session log already.
+   - *Short compactions.* The model writes only what the note cannot know:
+     decisions and their reasons, what was tried, what comes next. In Irie's lab
+     that took 7 to 12 s in place of 18 to 35, and lost no fact in ten rounds.
+   - *Hand on:* a new session starts from the note, on any model or provider.
+   - *Recall:* a tool that searches the logs of past sessions by words. At a 35B
+     model's size, searching the other agents' records does about as well as a
+     shared memory product.
+   - *Memory files:* an index read at the start, one fact a file, with the
+     session it came from.
+7. **Every token counted, every slot shared.**
+   - *A line for the model.* All keel processes on one server take turns, two at
+     work at first. Without a line, 30 agents on a server with four slots timed
+     out and began again: 97 of 109 requests failed one morning.
+   - *Subagents on a budget:* a cap on turns and tokens, the cheapest model that
+     does the job, a report of set length in place of a transcript, and what each
+     one used shown to its parent.
+   - *A ledger:* tokens read, reused and written, by turn, tool and session, and
+     what the largest tool answers cost.
+   - The prompt's start never changes in a session, so that a server reuses it
+     (built); long outputs go to a file (built).
+8. **A hive.** One SQLite file per project, a crate of its own (keel-hive), off
+   until a session has company. Kept small, as the research says: no memory
+   product was worth installing, and the gain is in knowing who does what.
+   - *Tasks* with an owner and a claim that runs out by itself.
+   - *Findings,* append-only: a line, its evidence (a file, a commit, a test) and
+     who wrote it, which keel fills in and an agent cannot.
+   - *Checked or only said.* A finding counts as checked when a test or another
+     agent says so, can be contested, and is shown with its standing. One false
+     entry that nobody contests is otherwise repeated almost every time.
+   - *Little of it in the prompt:* what my peers are doing and what is new, a few
+     lines; the rest by search. Never the user's word: a peer's note is marked as
+     a peer's.
+   - The proof it needs: the same split job with and without it, on time, tokens
+     and repeated work. If it does not win, it stays off.
+9. **The switch.** A kind of session moves to keel when its rows in PARITY.md are
+   done, keel passes no fewer tasks than Claude Code on the same model
+   (`tools/harness_bench.py`), and a week of real use lost no work. First helpers
+   on a local model, then every local session, then the rest. Claude Code stays
+   installed, one setting away. Sessions on a Claude model need an API key in
+   keel, paid by use: a Claude subscription only works in Claude's own apps.
+
+10. **A thinner host.** Once keel says a thing itself, Irie's own code for it can
+    go, for keel sessions first and for good when nothing else needs it: state
+    read from a terminal, handoff notes, compaction, recall, the ledger, the line
+    for the model. Each removal shows the lines and the work it saved. keel gains
+    nothing that only Irie can use: the interface is ACP and keel's own event
+    stream, and a second client proves it.
 
 ## Local models first
 

@@ -9,6 +9,11 @@ subagents as a swarm, and reads a project's existing Claude Code setup
 (CLAUDE.md, AGENTS.md, skills, commands, agents, permission rules and hooks),
 so what works today keeps working.
 
+keel is free for anyone to use, under MIT or Apache-2.0, and whole by itself. It
+is also the engine that [Irie](https://github.com/irie-people/irie) is moving
+to. How far it covers what we use in Claude Code is in
+[docs/PARITY.md](docs/PARITY.md).
+
 The plan, the crate map and the rules are in [docs/HANDOFF.md](docs/HANDOFF.md).
 The rules every contributor and agent follows are in [AGENTS.md](AGENTS.md).
 The audit of 2026-12-13, what it found and changed, is in
