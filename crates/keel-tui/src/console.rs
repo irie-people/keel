@@ -12,6 +12,8 @@
 //! written as they are.
 
 use crate::editor::{InputEvent, LineEditor, LineSplitter};
+use crate::layout::MEASURE;
+use crate::theme::Role;
 use std::collections::VecDeque;
 use std::io::{IsTerminal, Read as _, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -41,6 +43,11 @@ struct Inner {
     raw: AtomicBool,
     /// True when the last byte written was a newline.
     at_line_start: AtomicBool,
+    /// A row that says what is going on now stands on the last line. Whatever
+    /// is written next takes its place.
+    live: AtomicBool,
+    /// Where a recording console keeps what is written, and its width.
+    record: Option<(Mutex<String>, usize)>,
     readers: Mutex<Vec<Reader>>,
     /// Bytes that arrived while nobody was reading, or that a watcher set
     /// aside for the next prompt (text typed during a turn).
@@ -89,10 +96,30 @@ impl Console {
         let color = tty
             && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
             && std::env::var("TERM").map(|t| t != "dumb").unwrap_or(true);
+        Self::with(tty, color, None)
+    }
+
+    /// A console that writes to memory, as if to a terminal of `width`
+    /// columns: for tests, and for pictures of what keel shows.
+    pub fn recording(width: usize, color: bool) -> Self {
+        Self::with(true, color, Some((Mutex::new(String::new()), width)))
+    }
+
+    /// What a recording console was sent so far.
+    pub fn recorded(&self) -> String {
+        match &self.inner.record {
+            Some((text, _)) => text.lock().unwrap_or_else(PoisonError::into_inner).clone(),
+            None => String::new(),
+        }
+    }
+
+    fn with(tty: bool, color: bool, record: Option<(Mutex<String>, usize)>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 tty,
                 color,
+                live: AtomicBool::new(false),
+                record,
                 raw: AtomicBool::new(false),
                 at_line_start: AtomicBool::new(true),
                 readers: Mutex::new(Vec::new()),
@@ -110,7 +137,55 @@ impl Console {
         self.inner.tty
     }
 
+    /// The columns of the terminal.
+    pub fn width(&self) -> usize {
+        if let Some((_, width)) = &self.inner.record {
+            return *width;
+        }
+        match crossterm::terminal::size() {
+            Ok((columns, _)) if self.inner.tty && columns > 0 => usize::from(columns),
+            _ => 80,
+        }
+    }
+
+    /// The columns to set text in: the terminal's, up to a readable line.
+    pub fn measure(&self) -> usize {
+        self.width().saturating_sub(1).min(MEASURE)
+    }
+
+    /// Whether colours are on.
+    pub fn has_color(&self) -> bool {
+        self.inner.color
+    }
+
+    pub fn paint(&self, role: Role, text: &str) -> String {
+        role.paint(text, self.inner.color)
+    }
+
     // ---- output ----
+
+    /// Show `row` as what is going on now, on a line of its own that the next
+    /// output takes back. It must fit one row. Only at a terminal; nothing is
+    /// shown while a line is half written.
+    pub fn live(&self, row: &str) {
+        let shown = self.inner.live.load(Ordering::SeqCst);
+        if !self.inner.tty || (!shown && !self.inner.at_line_start.load(Ordering::SeqCst)) {
+            return;
+        }
+        if row.is_empty() {
+            self.end_live();
+            return;
+        }
+        self.write(row);
+        self.inner.live.store(true, Ordering::SeqCst);
+    }
+
+    /// Take the live row away.
+    pub fn end_live(&self) {
+        if self.inner.live.load(Ordering::SeqCst) {
+            self.send(&mut std::io::stdout().lock(), "");
+        }
+    }
 
     /// Write to stdout, `\n` as `\r\n` while the terminal is in raw mode.
     pub fn write(&self, text: &str) {
@@ -123,26 +198,42 @@ impl Console {
     }
 
     fn write_to(&self, w: &mut dyn Write, text: &str) {
-        if text.is_empty() {
-            return;
+        if !text.is_empty() {
+            self.send(w, text);
         }
+    }
+
+    fn send(&self, w: &mut dyn Write, text: &str) {
         let _guard = self
             .inner
             .out
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let raw = self.inner.raw.load(Ordering::SeqCst);
-        let bytes: std::borrow::Cow<'_, str> = if raw && text.contains('\n') {
-            std::borrow::Cow::Owned(text.replace('\n', "\r\n"))
+        // The live row goes in the same write as what replaces it, so that no
+        // empty line shows between them.
+        let was_live = self.inner.live.swap(false, Ordering::SeqCst);
+        let text = &if was_live {
+            format!("\r\x1b[2K{text}")
         } else {
-            std::borrow::Cow::Borrowed(text)
+            text.to_string()
         };
+        let bytes = if self.inner.raw.load(Ordering::SeqCst) {
+            text.replace('\n', "\r\n")
+        } else {
+            text.clone()
+        };
+        self.inner.at_line_start.store(
+            text.ends_with('\n') || text.ends_with("\x1b[2K"),
+            Ordering::SeqCst,
+        );
+        if let Some((record, _)) = &self.inner.record {
+            let mut record = record.lock().unwrap_or_else(PoisonError::into_inner);
+            record.push_str(&bytes);
+            return;
+        }
         // A closed pipe is the reader's business, not ours.
         let _ = w.write_all(bytes.as_bytes());
         let _ = w.flush();
-        self.inner
-            .at_line_start
-            .store(text.ends_with('\n'), Ordering::SeqCst);
     }
 
     /// Write `text` and a newline.
@@ -153,38 +244,31 @@ impl Console {
 
     /// Start a fresh line unless the cursor is at one already.
     pub fn ensure_line_start(&self) {
-        if !self.inner.at_line_start.load(Ordering::SeqCst) {
+        // A live row is taken back by the next output: it leaves a fresh line.
+        let live = self.inner.live.load(Ordering::SeqCst);
+        if !live && !self.inner.at_line_start.load(Ordering::SeqCst) {
             self.write("\n");
         }
     }
 
-    /// Dim text, when colours are on.
     pub fn dim(&self, s: &str) -> String {
-        self.styled("2", s)
+        self.paint(Role::Quiet, s)
     }
 
     pub fn bold(&self, s: &str) -> String {
-        self.styled("1", s)
+        self.paint(Role::Strong, s)
     }
 
     pub fn red(&self, s: &str) -> String {
-        self.styled("31", s)
+        self.paint(Role::Needs, s)
     }
 
     pub fn green(&self, s: &str) -> String {
-        self.styled("32", s)
+        self.paint(Role::Good, s)
     }
 
     pub fn yellow(&self, s: &str) -> String {
-        self.styled("33", s)
-    }
-
-    fn styled(&self, code: &str, s: &str) -> String {
-        if self.inner.color && !s.is_empty() {
-            format!("\x1b[{code}m{s}\x1b[0m")
-        } else {
-            s.to_string()
-        }
+        self.paint(Role::Warning, s)
     }
 
     // ---- terminal modes ----
@@ -519,6 +603,24 @@ mod tests {
         c.inner.deliver(Chunk::Bytes(b"a\nb".to_vec()));
         c.inner.deliver(Chunk::Eof);
         assert_eq!(c.read_all().await, "a\nb");
+    }
+
+    #[test]
+    fn a_live_row_is_taken_back_by_what_comes_next() {
+        let c = Console::recording(40, false);
+        c.live("one");
+        c.live("two");
+        c.ensure_line_start();
+        c.writeln("three");
+        assert_eq!(c.recorded(), "one\r\x1b[2Ktwo\r\x1b[2Kthree\n");
+        c.live("four");
+        c.end_live();
+        c.end_live();
+        c.write("fi");
+        // Not over a line that is half written.
+        c.live("six");
+        c.write("ve");
+        assert!(c.recorded().ends_with("four\r\x1b[2Kfive"));
     }
 
     #[test]

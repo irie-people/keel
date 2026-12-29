@@ -70,3 +70,9 @@ Checked and not chosen (2026-12-09): `two-face`, `html2text`, `rmcp`,
 `agent-client-protocol`, `nucleo-matcher`, `which`, `memchr`, `bstr`,
 `indexmap`, `encoding_rs`. MCP and ACP are hand-rolled JSON-RPC over the crates
 above, so a protocol change is a change in keel's own code.
+
+## Colours
+
+`tools/look.py` draws keel's pictures in the Evergreen palette of
+[Roots](https://github.com/irie-people/roots) (`palettes/evergreen.json`,
+Apache-2.0). keel itself has no fixed colours: it uses the terminal's own.

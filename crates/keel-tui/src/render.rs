@@ -1,32 +1,76 @@
-//! Drawing a session's events on the console, line by line: streamed text as
-//! it comes, one line per tool call with a short result under it, notes in
-//! dim, errors in red, and the status line after each turn.
+//! Drawing a session's events on the console: what the agent says, set as
+//! Markdown; what it does, one quiet line a step; its plan, ticked off; and
+//! what is going on right now, in a row that is redrawn in place.
+//!
+//! Simple first: a run of looks and searches is one line, a file goes by its
+//! name, and what a step gave is a few words beside it. The session's log has
+//! the rest.
 
 use crate::console::Console;
+use crate::layout::{Span, cut, paint, wrap};
+use crate::markdown::Markdown;
+use crate::step::{Looks, Step, change_rows, plan_rows};
+use crate::theme::{Role, clean, mark};
 use keel_core::context::ContextBudget;
-use keel_core::event::{Event, EventKind};
+use keel_core::event::{Event, EventKind, TurnEnd};
 use keel_core::money::Usd;
 use keel_core::provider::Usage;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// The space left of everything.
+const MARGIN: &str = "  ";
 
 /// Draws events. In print mode (`keel -p`) the assistant's text goes to
-/// stdout and everything else to stderr, so a script gets the answer alone.
+/// stdout as it is and everything else to stderr, so a script gets the answer
+/// alone.
 pub struct Renderer {
     console: Console,
     show_thinking: bool,
     print_mode: bool,
-    /// A dim thinking passage is open and must be closed before other text.
-    thinking_open: AtomicBool,
+    state: Mutex<State>,
+}
+
+struct State {
+    text: Markdown,
+    /// What the agent says now has begun and not ended.
+    speaking: bool,
+    /// A passage of thinking is open.
+    thinking: bool,
+    last: Block,
+    /// The steps that run, oldest first, by their call's id.
+    running: Vec<(String, Step)>,
+    /// Looks that ended and are not told yet.
+    looks: Looks,
+}
+
+/// What stands above, for the space between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Block {
+    Nothing,
+    Text,
+    Steps,
+    Note,
 }
 
 impl Renderer {
     pub fn new(console: Console, show_thinking: bool, print_mode: bool) -> Self {
+        let text = Markdown::new(
+            console.measure().saturating_sub(MARGIN.len()),
+            console.has_color(),
+        );
         Self {
             console,
             show_thinking,
             print_mode,
-            thinking_open: AtomicBool::new(false),
+            state: Mutex::new(State {
+                text,
+                speaking: false,
+                thinking: false,
+                last: Block::Nothing,
+                running: Vec::new(),
+                looks: Looks::default(),
+            }),
         }
     }
 
@@ -35,135 +79,416 @@ impl Renderer {
         Arc::new(move |event: &Event| self.render(event))
     }
 
-    /// Where the notes go: stderr in print mode, stdout otherwise.
-    fn note(&self, text: &str) {
+    /// Drawn for a person at a terminal, not for a script.
+    fn is_rich(&self) -> bool {
+        self.console.is_tty() && !self.print_mode
+    }
+
+    fn row(&self, row: &str) {
+        let row = if row.is_empty() {
+            "\n".to_string()
+        } else {
+            format!("{MARGIN}{row}\n")
+        };
         if self.print_mode {
-            self.console.write_err(text);
+            self.console.write_err(&row);
         } else {
             self.console.ensure_line_start();
-            self.console.write(text);
+            self.console.write(&row);
         }
     }
 
-    fn close_thinking(&self) {
-        if self.thinking_open.swap(false, Ordering::SeqCst) {
-            self.console.write("\x1b[0m\n");
+    /// Open a block: an empty line sets it apart from another kind.
+    fn begin(&self, state: &mut State, block: Block) {
+        if state.last != Block::Nothing && (state.last != block || block == Block::Text) {
+            self.row("");
+        }
+        state.last = block;
+    }
+
+    /// A line of a few words, wrapped under its mark.
+    fn note(&self, state: &mut State, sign: &str, role: Role, words: &str) {
+        self.quiet_down(state);
+        self.begin(state, Block::Note);
+        let words = [Span::new(role, clean(words))];
+        let width = self.console.measure().saturating_sub(4);
+        for (i, row) in wrap(&words, width).iter().enumerate() {
+            let sign = if i == 0 { sign } else { " " };
+            let sign = self.console.paint(role, sign);
+            self.row(&format!("{sign} {}", paint(row, self.console.has_color())));
+        }
+    }
+
+    /// `✓ Run the tests  5.2s`, in one row.
+    fn step(&self, state: &mut State, ok: bool, said: &str, detail: &str) {
+        self.begin(state, Block::Steps);
+        let room = self.console.measure().saturating_sub(4);
+        let said = cut(said, room);
+        let left = room.saturating_sub(crate::layout::width(&said) + 2);
+        let detail = if left > 4 {
+            cut(detail, left)
+        } else {
+            String::new()
+        };
+        let sign = if ok {
+            self.console.paint(Role::Good, mark::DONE)
+        } else {
+            self.console.paint(Role::Warning, mark::FAILED)
+        };
+        let gap = if detail.is_empty() { "" } else { "  " };
+        let detail = self.console.paint(Role::Quiet, &detail);
+        self.row(&format!("{sign} {said}{gap}{detail}"));
+    }
+
+    fn tell_looks(&self, state: &mut State) {
+        if !state.looks.is_empty() {
+            let looks = std::mem::take(&mut state.looks);
+            self.step(state, true, &looks.said(), "");
+        }
+    }
+
+    /// End what is open: thinking, speech, and looks not told yet.
+    fn quiet_down(&self, state: &mut State) {
+        if std::mem::take(&mut state.thinking) {
+            let end = if self.console.has_color() {
+                "\x1b[0m\n"
+            } else {
+                "\n"
+            };
+            self.console.write(end);
+        }
+        if std::mem::take(&mut state.speaking) {
+            for row in state.text.finish() {
+                self.row(&row);
+            }
+        }
+        self.tell_looks(state);
+    }
+
+    /// Say what is going on now, in the row that is redrawn.
+    fn live(&self, state: &State) {
+        if !self.is_rich() {
+            return;
+        }
+        let (words, role) = match state.running.as_slice() {
+            [] => ("Thinking".to_string(), Role::Quiet),
+            [(_, one)] => (one.now(), Role::Text),
+            [.., (_, last)] => (
+                format!("{}, and {} more", last.now(), state.running.len() - 1),
+                Role::Text,
+            ),
+        };
+        let words = cut(&words, self.console.measure().saturating_sub(6));
+        self.console.live(&format!(
+            "{MARGIN}{} {}",
+            self.console.paint(Role::Accent, mark::RUNNING),
+            self.console.paint(role, &format!("{words}…"))
+        ));
+    }
+
+    fn say(&self, state: &mut State, text: &str) {
+        if !self.is_rich() {
+            self.console.write(text);
+            return;
+        }
+        if !state.speaking {
+            if text.trim().is_empty() {
+                return;
+            }
+            self.quiet_down(state);
+            self.begin(state, Block::Text);
+            state.speaking = true;
+        }
+        for row in state.text.push(text) {
+            self.row(&row);
+        }
+        let tail = state.text.tail();
+        if tail.is_empty() {
+            self.console.end_live();
+        } else {
+            self.console.live(&format!("{MARGIN}{tail}"));
+        }
+    }
+
+    fn finished(&self, state: &mut State, step: Step, ok: bool, detail: &str) {
+        match step {
+            Step::Look(_) | Step::Search(_) if ok => {
+                state.looks.add(&step);
+                return;
+            }
+            Step::Plan(items) if ok => {
+                self.tell_looks(state);
+                // Its rows are a block of their own.
+                state.last = match state.last {
+                    Block::Nothing => Block::Nothing,
+                    _ => Block::Text,
+                };
+                self.begin(state, Block::Note);
+                self.row(&self.console.paint(Role::Accent, "Plan"));
+                for row in plan_rows(&items) {
+                    self.row(&paint(&row, self.console.has_color()));
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.tell_looks(state);
+        self.step(
+            state,
+            ok,
+            &step.now().replacen("Changing", "Changed", 1),
+            detail,
+        );
+        if let (Step::Change { lines, .. }, true) = (&step, ok) {
+            let width = self.console.measure().saturating_sub(MARGIN.len());
+            for row in change_rows(lines, width) {
+                self.row(&paint(&row, self.console.has_color()));
+            }
         }
     }
 
     pub fn render(&self, event: &Event) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = &mut *guard;
         match &event.kind {
-            EventKind::TextDelta { text } => {
-                self.close_thinking();
-                self.console.write(text);
+            EventKind::TurnStarted => {
+                state.last = Block::Nothing;
+                state.running.clear();
+                if self.is_rich() {
+                    self.console.ensure_line_start();
+                    self.console.write("\n");
+                }
+                self.live(state);
             }
+            EventKind::TextDelta { text } => self.say(state, text),
             EventKind::ThinkingDelta { text } => {
                 if self.show_thinking && !self.print_mode {
-                    if !self.thinking_open.swap(true, Ordering::SeqCst) {
-                        self.console.ensure_line_start();
-                        self.console.write("\x1b[2m");
+                    if !state.thinking {
+                        self.quiet_down(state);
+                        self.begin(state, Block::Text);
+                        state.thinking = true;
+                        if self.console.has_color() {
+                            self.console.write("\x1b[2m");
+                        }
                     }
-                    self.console.write(text);
+                    self.console.write(&clean(text));
                 }
             }
             EventKind::AssistantMessage { .. } => {
-                self.close_thinking();
-                if !self.print_mode {
+                if self.is_rich() {
+                    let looks = std::mem::take(&mut state.looks);
+                    self.quiet_down(state);
+                    state.looks = looks;
+                } else if !self.print_mode {
                     self.console.ensure_line_start();
                 }
             }
-            EventKind::ToolStarted { description, .. } => {
-                self.close_thinking();
-                let line = format!("{} {}\n", self.console.bold("●"), description);
-                self.note(&line);
+            EventKind::ToolStarted {
+                call_id,
+                name,
+                input,
+                description,
+            } => {
+                let step = Step::new(name, input, description);
+                state.running.push((call_id.clone(), step));
+                self.live(state);
             }
             EventKind::ToolFinished {
+                call_id,
+                name,
                 is_error,
                 duration_ms,
                 display,
-                ..
             } => {
-                let mut what = match display {
-                    Some(d) if !d.is_empty() => d.clone(),
-                    _ if *is_error => "error".to_string(),
-                    _ => "done".to_string(),
+                let at = state.running.iter().position(|(id, _)| id == call_id);
+                let step = match at {
+                    Some(at) => state.running.remove(at).1,
+                    None => Step::Do(clean(name)),
                 };
-                if *duration_ms >= 2_000 {
-                    what.push_str(&format!(" ({})", fmt_duration_ms(*duration_ms)));
+                // Of a long answer, the first line says enough.
+                let shown = display.as_deref().and_then(|d| d.lines().next());
+                let mut detail = clean(shown.unwrap_or_default().trim());
+                if detail.is_empty() && *is_error {
+                    detail = "it failed".to_string();
                 }
-                let what = if *is_error {
-                    self.console.red(&what)
-                } else {
-                    self.console.dim(&what)
-                };
-                self.note(&format!("  ⎿  {what}\n"));
+                if *duration_ms >= 2_000 {
+                    let gap = if detail.is_empty() { "" } else { " · " };
+                    detail.push_str(&format!("{gap}{}", fmt_duration_ms(*duration_ms)));
+                }
+                self.finished(state, step, !*is_error, &detail);
+                self.live(state);
             }
+            EventKind::ToolResults { .. } => self.live(state),
             EventKind::Status { text } => {
-                self.note(&format!("{}\n", self.console.dim(&format!("· {text}"))));
+                if self.is_rich() {
+                    let words = cut(&clean(text), self.console.measure().saturating_sub(6));
+                    self.console.live(&format!(
+                        "{MARGIN}{} {}",
+                        self.console.paint(Role::Accent, mark::RUNNING),
+                        self.console.paint(Role::Quiet, &format!("{words}…"))
+                    ));
+                } else {
+                    self.note(state, mark::NOTE, Role::Quiet, text);
+                }
             }
             EventKind::Error { message, .. } => {
-                self.close_thinking();
-                self.note(&format!("{}\n", self.console.red(&format!("✗ {message}"))));
+                self.note(state, mark::FAILED, Role::Needs, message);
             }
             EventKind::Compacted {
-                messages_before,
                 tokens_before,
                 tokens_after,
                 ..
             } => {
-                let text = format!(
-                    "· compacted {messages_before} messages: {} → {} tokens",
+                let words = format!(
+                    "Made room: the talk so far is a note now ({} → {} tokens)",
                     fmt_tokens(*tokens_before),
                     fmt_tokens(*tokens_after)
                 );
-                self.note(&format!("{}\n", self.console.dim(&text)));
+                self.note(state, mark::NOTE, Role::Quiet, &words);
             }
             EventKind::ModeChanged { mode } => {
-                self.note(&format!(
-                    "{}\n",
-                    self.console.dim(&format!("· mode: {mode}"))
-                ));
+                self.note(state, mark::NOTE, Role::Quiet, &format!("Mode: {mode}"));
             }
             EventKind::TurnEnded { .. } => {
-                self.close_thinking();
-                if !self.print_mode {
+                state.running.clear();
+                if self.print_mode {
+                    self.tell_looks(state);
+                } else {
+                    self.quiet_down(state);
+                    self.console.end_live();
                     self.console.ensure_line_start();
                 }
             }
-            EventKind::Warning { text } => {
-                self.close_thinking();
-                self.note(&format!("{}\n", self.console.yellow(&format!("! {text}"))));
-            }
+            EventKind::Warning { text } => self.note(state, "!", Role::Warning, text),
             EventKind::HookRan { event, message, .. } => {
                 if !message.is_empty() {
-                    let text = format!("· hook {event}: {message}");
-                    self.note(&format!("{}\n", self.console.dim(&text)));
+                    let words = format!("Hook {event}: {message}");
+                    self.note(state, mark::NOTE, Role::Quiet, &words);
                 }
             }
-            EventKind::Rewound { to_seq, files } => {
-                let what = if *files {
-                    "the conversation and the files"
+            EventKind::Rewound { files, .. } => {
+                let words = if *files {
+                    "Went back: the talk and the files are as they were"
                 } else {
-                    "the conversation"
+                    "Went back: the talk is as it was, the files are not touched"
                 };
-                let text = format!("· rewound {what} to before event {to_seq}");
-                self.note(&format!("{}\n", self.console.dim(&text)));
+                self.note(state, mark::NOTE, Role::Quiet, words);
             }
             EventKind::SessionStarted { .. }
             | EventKind::CheckpointTaken { .. }
             | EventKind::Unknown
             | EventKind::UserMessage { .. }
             | EventKind::SystemNote { .. }
-            | EventKind::ToolResults { .. }
             | EventKind::ToolInputDelta { .. }
             | EventKind::ToolProgress { .. }
             | EventKind::PermissionAsked { .. }
             | EventKind::PermissionAnswered { .. }
-            | EventKind::TurnStarted
             | EventKind::ModelChanged { .. }
             | EventKind::Title { .. } => {}
         }
     }
+}
+
+/// A model's name as a person says it: `qwen4 35b`, `Claude Opus 5.6`.
+pub fn friendly_model(spec: &str) -> String {
+    let name = spec.rsplit('/').next().unwrap_or(spec);
+    if let Some(rest) = name.strip_prefix("claude-") {
+        let mut words = Vec::new();
+        let mut version: Vec<&str> = Vec::new();
+        for part in rest.split('-') {
+            if part.len() <= 2 && part.chars().all(|c| c.is_ascii_digit()) {
+                version.push(part);
+            } else if !part.chars().all(|c| c.is_ascii_digit()) {
+                let mut letters = part.chars();
+                let first = letters.next().map(|c| c.to_ascii_uppercase());
+                words.push(first.into_iter().chain(letters).collect::<String>());
+            }
+        }
+        return format!("Claude {} {}", words.join(" "), version.join("."))
+            .trim()
+            .to_string();
+    }
+    match name.split_once(':') {
+        Some((name, "latest")) => name.to_string(),
+        Some((name, tag)) => format!("{name} {}", tag.split('-').next().unwrap_or(tag)),
+        None => name.to_string(),
+    }
+}
+
+/// The first thing keel shows: what this is, what it will do by itself, and
+/// what to press.
+pub fn welcome(console: &Console, model: &str, folder: &str, promise: &str) {
+    let row = |text: String| console.writeln(&format!("{MARGIN}{text}"));
+    console.writeln("");
+    row(format!(
+        "{} {}  {}",
+        console.paint(Role::Accent, mark::KEEL),
+        console.paint(Role::Strong, "keel"),
+        console.paint(
+            Role::Quiet,
+            &format!("{} · {}", clean(folder), friendly_model(&clean(model)))
+        )
+    ));
+    console.writeln("");
+    row("Say what you want done, then press Enter.".to_string());
+    row(console.paint(Role::Quiet, promise));
+    row(format!(
+        "{}{}",
+        console.paint(Role::Code, "/help"),
+        console.paint(Role::Quiet, " shows what else you can do.")
+    ));
+    console.writeln("");
+}
+
+/// The line under a turn: how it ended, how long it took, how full the
+/// model's memory is, and what it cost.
+pub fn turn_line(
+    console: &Console,
+    reason: &TurnEnd,
+    took: Duration,
+    budget: &ContextBudget,
+    cost: Option<Usd>,
+) -> String {
+    let (sign, role, words) = match reason {
+        TurnEnd::Completed => (mark::DONE, Role::Good, "Done"),
+        TurnEnd::Interrupted => (mark::NOTE, Role::Warning, "You stopped it"),
+        TurnEnd::Error => (mark::FAILED, Role::Needs, "Something went wrong"),
+        TurnEnd::MaxTurns => (mark::NOTE, Role::Warning, "Stopped at the turn limit"),
+        TurnEnd::Refusal => (mark::NOTE, Role::Warning, "The model said no"),
+        TurnEnd::Stuck => (
+            mark::NOTE,
+            Role::Warning,
+            "Stopped: it was going in circles",
+        ),
+        TurnEnd::Stopped => (mark::NOTE, Role::Warning, "Stopped by a hook"),
+    };
+    let took = fmt_duration_ms(took.as_millis().try_into().unwrap_or(u64::MAX));
+    let mut details = vec![format!("in {took}")];
+    if budget.window > 0 {
+        details.push(format!("memory {}", gauge(budget.fraction())));
+    }
+    match cost {
+        Some(Usd::ZERO) => details.push("free".to_string()),
+        Some(cost) => details.push(cost.to_string()),
+        None => {}
+    }
+    format!(
+        "{MARGIN}{} {} {}",
+        console.paint(role, sign),
+        console.paint(role, words),
+        console.paint(Role::Quiet, &details.join(" · "))
+    )
+}
+
+/// `▰▰▰▱▱▱▱▱▱▱ 28%`.
+fn gauge(fraction: f64) -> String {
+    let full = (fraction.clamp(0.0, 1.0) * 10.0).round() as usize;
+    format!(
+        "{}{} {:.0}%",
+        "▰".repeat(full),
+        "▱".repeat(10 - full),
+        fraction * 100.0
+    )
 }
 
 /// `1.2k`, `345`, `2.0M`.
