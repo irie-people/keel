@@ -11,13 +11,19 @@ publish.workspace = true
 keel-core.workspace = true
 async-trait.workspace = true
 hex.workspace = true
+ignore.workspace = true
 jiff.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# Names in their composed form, as git compares them on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+icu_normalizer.workspace = true
 
 [dev-dependencies]
 keel-core = { workspace = true, features = ["testing"] }

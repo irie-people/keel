@@ -36,7 +36,7 @@ main. *In work* is a package of the current round. *Planned* names its round in
 | Resume, continue, a log of every session | Built |
 | Fork, search | In work |
 | Compaction, by itself and on request | Built |
-| Rewind, checkpoints | In work |
+| Rewind, checkpoints | Built; on once the command line is wired |
 | A message in the middle of a turn | In work; pasting several lines then is planned, 5 |
 | Memory files | Planned, 6 |
 | A name, a session id chosen by the host, a system prompt added to | Planned, 9: the host needs them |

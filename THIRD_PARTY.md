@@ -8,7 +8,7 @@ dependencies; `tools/dep_age.py` picked them from crates.io, and
 included, against the same rule. Pins move only with the lead, in a change of
 their own that re-checks the lock.
 
-All licences are permissive (MIT, Apache-2.0, ISC or Unlicense). Transitive
+All licences are permissive (MIT, Apache-2.0, ISC, Unlicense or Unicode-3.0). Transitive
 crates are listed in `Cargo.lock`; `cargo tree` shows how each one is reached.
 The lock was last checked against the two-week rule on 2026-12-13
 (docs/AUDIT-2026-12-13.md lists the 34 transitive pins made that day and the
@@ -33,7 +33,8 @@ one exception, `pin-project-lite`, kept in `tools/lock_age_allow.txt`).
 | `hex` | 0.4.3 | 2021-03-03 | MIT OR Apache-2.0 | https://github.com/KokaKiwi/rust-hex | hashes as text in checkpoints |
 | `html5ever` | 0.40.1 | 2026-09-14 | MIT OR Apache-2.0 | https://github.com/servo/html5ever | the HTML tokenizer under WebFetch's own converter |
 | `http` | 1.5.0 | 2026-07-29 | MIT OR Apache-2.0 | https://github.com/hyperium/http | header and status types shared with reqwest and axum |
-| `ignore` | 0.4.35 | 2026-11-22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore | directory walks that honour .gitignore |
+| `icu_normalizer` | 2.4.0 | 2026-10-22 | Unicode-3.0 | https://github.com/unicode-org/icu4x | file names in their composed form, as git compares them with ignore rules on macOS |
+| `ignore` | 0.4.35 | 2026-11-22 | Unlicense OR MIT | https://github.com/BurntSushi/ripgrep/tree/master/crates/ignore | directory walks that honour .gitignore, and the ignore rules a checkpoint goes by |
 | `jiff` | 1.0.3 | 2026-11-24 | Unlicense OR MIT | https://github.com/BurntSushi/jiff | timestamps in events and session metadata |
 | `libc` | 0.2.191 | 2026-10-16 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc | process groups and signals for the Bash tool |
 | `proptest` | 1.12.0 | 2026-10-10 | MIT OR Apache-2.0 | https://github.com/proptest-rs/proptest | property tests (dev only) |
@@ -42,6 +43,7 @@ one exception, `pin-project-lite`, kept in `tools/lock_age_allow.txt`).
 | `regex` | 1.13.2 | 2026-11-18 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex | Grep modes and rule matching |
 | `reqwest` | 0.13.5 | 2026-09-08 | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest | HTTP client for providers, MCP and WebFetch |
 | `rusqlite` | 0.43.0 | 2026-11-15 | MIT | https://github.com/rusqlite/rusqlite | the session index (SQLite, bundled) |
+| `rustix` | 1.1.6 | 2026-10-27 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix | file calls from an open folder, so a checkpoint or a rewind never follows a link |
 | `rustls` | 0.23.46 | 2026-10-14 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls | TLS, with aws-lc-rs and post-quantum key exchange |
 | `serde` | 1.0.228 | 2025-09-27 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde | data types |
 | `serde_json` | 1.0.154 | 2026-10-11 | MIT OR Apache-2.0 | https://github.com/serde-rs/json | JSON on the wire and in the session log |

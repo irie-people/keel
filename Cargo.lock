@@ -1702,8 +1702,11 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "hex",
+ "icu_normalizer",
+ "ignore",
  "jiff",
  "keel-core",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.1",
