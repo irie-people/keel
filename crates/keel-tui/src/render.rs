@@ -13,6 +13,7 @@ use crate::step::{Looks, Step, change_rows, plan_rows};
 use crate::theme::{Role, clean, mark};
 use keel_core::context::ContextBudget;
 use keel_core::event::{Event, EventKind, TurnEnd};
+use keel_core::hooks::HookEvent;
 use keel_core::money::Usd;
 use keel_core::provider::Usage;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -42,6 +43,34 @@ struct State {
     running: Vec<(String, Step)>,
     /// Looks that ended and are not told yet.
     looks: Looks,
+    /// What a hook said, until it is known which of it a warning says too.
+    hook: Option<HookWords>,
+}
+
+/// The lines of a `HookRan` that nothing on the screen says yet.
+struct HookWords {
+    event: HookEvent,
+    lines: Vec<String>,
+}
+
+impl HookWords {
+    fn new(event: HookEvent, message: &str) -> Option<Self> {
+        let lines = message.lines().map(str::trim).filter(|l| !l.is_empty());
+        let lines: Vec<String> = lines.map(str::to_string).collect();
+        (!lines.is_empty()).then_some(Self { event, lines })
+    }
+
+    /// Drop what `warning` says: the line itself, or the line as the reason
+    /// for something ("a hook refused this prompt: no secrets").
+    fn said_by(&mut self, warning: &str) {
+        self.lines.retain(|line| {
+            !warning.lines().any(|said| {
+                said.trim()
+                    .strip_suffix(line.as_str())
+                    .is_some_and(|before| before.is_empty() || before.ends_with(": "))
+            })
+        });
+    }
 }
 
 /// What stands above, for the space between.
@@ -70,6 +99,7 @@ impl Renderer {
                 last: Block::Nothing,
                 running: Vec::new(),
                 looks: Looks::default(),
+                hook: None,
             }),
         }
     }
@@ -144,6 +174,17 @@ impl Renderer {
         if !state.looks.is_empty() {
             let looks = std::mem::take(&mut state.looks);
             self.step(state, true, &looks.said(), "");
+        }
+    }
+
+    /// Say what a hook said and no warning repeated: why it refused a call, or
+    /// that it changed one.
+    fn tell_hook(&self, state: &mut State) {
+        if let Some(HookWords { event, lines }) = state.hook.take()
+            && !lines.is_empty()
+        {
+            let words = format!("Hook {event}: {}", lines.join("\n"));
+            self.note(state, mark::NOTE, Role::Quiet, &words);
         }
     }
 
@@ -250,6 +291,12 @@ impl Renderer {
     pub fn render(&self, event: &Event) {
         let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let state = &mut *guard;
+        // The warnings that repeat a hook's words come right after them.
+        if let (EventKind::Warning { text }, Some(hook)) = (&event.kind, &mut state.hook) {
+            hook.said_by(text);
+        } else {
+            self.tell_hook(state);
+        }
         match &event.kind {
             EventKind::TurnStarted => {
                 state.last = Block::Nothing;
@@ -364,10 +411,7 @@ impl Renderer {
             }
             EventKind::Warning { text } => self.note(state, "!", Role::Warning, text),
             EventKind::HookRan { event, message, .. } => {
-                if !message.is_empty() {
-                    let words = format!("Hook {event}: {message}");
-                    self.note(state, mark::NOTE, Role::Quiet, &words);
-                }
+                state.hook = HookWords::new(*event, message);
             }
             EventKind::Rewound { files, .. } => {
                 let words = if *files {
@@ -594,6 +638,48 @@ mod tests {
             &console.recorded()[under_the_turn..],
             format!("{note}{note}")
         );
+    }
+
+    #[test]
+    fn a_hooks_words_are_shown_once() {
+        let shown = |message: &str, warnings: &[&str]| {
+            let console = Console::recording(80, false);
+            let renderer = Renderer::new(console.clone(), false, false);
+            let show = |kind| renderer.render(&Event::new(1, kind));
+            show(EventKind::HookRan {
+                event: HookEvent::PreToolUse,
+                subject: None,
+                verdict: None,
+                message: message.to_string(),
+                duration_ms: 0,
+            });
+            for text in warnings {
+                let text = text.to_string();
+                show(EventKind::Warning { text });
+            }
+            // Any other event, one that draws nothing itself.
+            show(EventKind::Unknown);
+            console.recorded()
+        };
+        assert_eq!(
+            shown("`x.sh`: broken", &["`x.sh`: broken"]),
+            "  ! `x.sh`: broken\n"
+        );
+        assert_eq!(
+            shown("no secrets", &["a hook refused this prompt: no secrets"]),
+            "  ! a hook refused this prompt: no secrets\n"
+        );
+        // Two lines, two warnings, and what only the hook's event says.
+        assert_eq!(
+            shown("one\ntwo\nchanged the call's input", &["one", "two"]),
+            "  ! one\n  ! two\n  · Hook PreToolUse: changed the call's input\n"
+        );
+        // A warning about something else hides nothing.
+        assert_eq!(
+            shown("not here", &["the disk is full, but not here"]),
+            "  ! the disk is full, but not here\n  · Hook PreToolUse: not here\n"
+        );
+        assert_eq!(shown("", &[]), "");
     }
 
     #[test]
