@@ -4,7 +4,15 @@
 //! of the model's window a request fills (before a provider has reported real
 //! usage), and compacts a long conversation into one user message that holds a
 //! summary written by the model itself.
+//!
+//! With the session's log at hand the summary is short: [`session_note`] takes
+//! the user's words, the todo list and the files from the log, and the model
+//! writes only the rest.
 #![forbid(unsafe_code)]
+
+mod note;
+
+pub use note::session_note;
 
 use keel_core::config::ContextConfig;
 use keel_core::message::{ContentBlock, Message, Role, ToolResultContent};
@@ -12,13 +20,20 @@ use keel_core::provider::{
     self, ModelRequest, RequestPurpose, StopReason, SystemBlock, ThinkingMode, ToolSpec, Usage,
 };
 use keel_core::util::{IMAGE_TOKENS, estimate_tokens};
-use keel_core::{CancellationToken, Compaction, ContextEngine, Provider, ProviderError};
+use keel_core::{CancellationToken, Compaction, ContextEngine, Event, Provider, ProviderError};
 
 /// Tokens each message adds for its framing (role, separators).
 const PER_MESSAGE_TOKENS: u64 = 4;
 
 /// The most the model may write for a summary.
 const SUMMARY_MAX_TOKENS: u32 = 8_000;
+
+/// The same when a note from the log stands beside it.
+/// A model that thinks first spends some of it on that.
+const SHORT_SUMMARY_MAX_TOKENS: u32 = 4_000;
+
+/// The error for a reply without a word of summary.
+const EMPTY_SUMMARY: &str = "empty summary";
 
 /// The result text for a tool call that was still unanswered when the
 /// conversation was compacted.
@@ -65,19 +80,54 @@ Copy file paths, commands, error messages, names and numbers exactly as they app
 paraphrase them. Leave out pleasantries and anything that no longer matters. Do not call \
 any tool: answer with the summary as plain text only.",
     );
+    push_instructions(&mut prompt, instructions);
+    prompt
+}
+
+/// The instruction for a summary that stands beside a [`session_note`].
+pub fn short_compaction_prompt(instructions: Option<&str>) -> String {
+    let mut prompt = String::from(
+        "Stop the task for a moment. The conversation above is about to be replaced by a \
+note and a summary, and whoever continues the work will see nothing else. The note is \
+already made. It holds every message of the user's word for word, the todo list, and the \
+names of the files read and changed. Do not repeat any of that. Write only what it cannot \
+know, in 400 words or fewer:
+
+1. Where the work stands: what is done, and how it was checked.
+2. Decisions, each with its reason, and what was tried and given up, with why.
+3. Facts found on the way that would cost time to find again: where things are, exact \
+names, numbers, commands and error messages.
+4. What is still open or broken.
+5. The next step: exactly what to do next.
+
+If the conversation begins with an earlier summary, carry over what still matters in it: \
+it goes away too. Copy paths, commands, error messages and numbers exactly. Leave out a \
+point that has nothing. Do not call any tool: answer with the summary as plain text only.",
+    );
+    push_instructions(&mut prompt, instructions);
+    prompt
+}
+
+fn push_instructions(prompt: &mut String, instructions: Option<&str>) {
     if let Some(keep) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         prompt.push_str("\n\nThe user asked this summary to take particular care of: ");
         prompt.push_str(keep);
     }
-    prompt
 }
 
 /// The single user message that replaces the conversation.
-fn summary_message(summary: &str, instructions: Option<&str>) -> Message {
-    let mut text = format!(
-        "Summary of the conversation so far, written when the context was compacted:\n\n\
-         {summary}\n\nContinue from here."
-    );
+fn summary_message(note: Option<&str>, summary: &str, instructions: Option<&str>) -> Message {
+    let mut text = match note {
+        None => format!(
+            "Summary of the conversation so far, written when the context was compacted:\n\n\
+             {summary}\n\nContinue from here."
+        ),
+        Some(note) => format!(
+            "The conversation so far was compacted. This note is from the session's log:\n\n\
+             {note}\n\n## Where the work stands, as you summed it up\n\n{summary}\n\n\
+             Continue from here. Read a file again before you change it."
+        ),
+    };
     if let Some(words) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         text.push_str("\n\nWhen compacting, the user said: ");
         text.push_str(words);
@@ -123,7 +173,7 @@ fn messages_tokens(messages: &[Message]) -> u64 {
 
 /// The messages of a compaction request: `messages`, with error results for
 /// calls the last assistant message left unanswered, then the prompt.
-fn request_messages(messages: &[Message], instructions: Option<&str>) -> Vec<Message> {
+fn request_messages(messages: &[Message], prompt: &str) -> Vec<Message> {
     let mut out = messages.to_vec();
     if let Some(last) = out.last()
         && last.role == Role::Assistant
@@ -135,7 +185,7 @@ fn request_messages(messages: &[Message], instructions: Option<&str>) -> Vec<Mes
             .collect();
         out.push(Message::new(Role::User, results));
     }
-    out.push(Message::user(compaction_prompt(instructions)));
+    out.push(Message::user(prompt));
     out
 }
 
@@ -153,18 +203,12 @@ fn half_cut(messages: &[Message]) -> Option<usize> {
         .or_else(|| (1..mid).rev().find(clean))
 }
 
-/// Ask the model for a summary of `messages`; with it, what the call used.
+/// Send a request for a summary; with the summary, what the call used.
 async fn summarise(
-    messages: &[Message],
+    request: ModelRequest,
     provider: &dyn Provider,
-    model: &str,
-    instructions: Option<&str>,
     cancel: CancellationToken,
 ) -> Result<(String, Usage), ProviderError> {
-    let mut request = ModelRequest::simple(model, request_messages(messages, instructions));
-    request.max_tokens = SUMMARY_MAX_TOKENS;
-    request.thinking = ThinkingMode::Off;
-    request.purpose = RequestPurpose::Compaction;
     let response = provider::complete(provider, request, cancel).await?;
     if response.stop == StopReason::ContextWindowExceeded {
         return Err(ProviderError::ContextTooLong(
@@ -173,9 +217,64 @@ async fn summarise(
     }
     let summary = response.message.text().trim().to_string();
     if summary.is_empty() {
-        return Err(ProviderError::Other("empty summary".to_string()));
+        return Err(ProviderError::Other(EMPTY_SUMMARY.to_string()));
     }
     Ok((summary, response.usage))
+}
+
+/// A request for a summary of `messages` and nothing else: no system prompt
+/// and no tools.
+fn bare_request(model: &str, messages: &[Message], prompt: &str, max_tokens: u32) -> ModelRequest {
+    ModelRequest {
+        max_tokens,
+        thinking: ThinkingMode::Off,
+        purpose: RequestPurpose::Compaction,
+        ..ModelRequest::simple(model, request_messages(messages, prompt))
+    }
+}
+
+/// [`summarise`] with a bare request. When the messages do not fit the window,
+/// the older half goes and it asks once more.
+async fn summarise_bare(
+    messages: &[Message],
+    provider: &dyn Provider,
+    model: &str,
+    prompt: &str,
+    max_tokens: u32,
+    cancel: CancellationToken,
+) -> Result<(String, Usage), ProviderError> {
+    let request = |messages| bare_request(model, messages, prompt, max_tokens);
+    match summarise(request(messages), provider, cancel.child_token()).await {
+        Err(ProviderError::ContextTooLong(why)) => {
+            let Some(cut) = half_cut(messages) else {
+                return Err(ProviderError::ContextTooLong(why));
+            };
+            tracing::debug!(
+                cut,
+                "summary request too long; dropping the oldest messages"
+            );
+            summarise(request(&messages[cut..]), provider, cancel).await
+        }
+        other => other,
+    }
+}
+
+/// What a compaction leaves in place of `messages`.
+fn compaction(
+    messages: &[Message],
+    note: Option<&str>,
+    (summary, usage): (String, Usage),
+    instructions: Option<&str>,
+) -> Compaction {
+    let fresh = vec![summary_message(note, &summary, instructions)];
+    Compaction {
+        tokens_before: messages_tokens(messages),
+        tokens_after: messages_tokens(&fresh),
+        summary,
+        messages: fresh,
+        messages_before: messages.len(),
+        usage,
+    }
 }
 
 #[keel_core::async_trait]
@@ -197,37 +296,61 @@ impl ContextEngine for DefaultContextEngine {
         instructions: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<Compaction, ProviderError> {
-        let tokens_before = messages_tokens(messages);
-        let first = summarise(
+        let prompt = compaction_prompt(instructions);
+        let summary = summarise_bare(
             messages,
             provider,
             model,
-            instructions,
-            cancel.child_token(),
+            &prompt,
+            SUMMARY_MAX_TOKENS,
+            cancel,
         )
-        .await;
-        let (summary, usage) = match first {
-            Err(ProviderError::ContextTooLong(why)) => {
-                let Some(cut) = half_cut(messages) else {
-                    return Err(ProviderError::ContextTooLong(why));
-                };
-                tracing::debug!(
-                    cut,
-                    "summary request too long; dropping the oldest messages"
-                );
-                summarise(&messages[cut..], provider, model, instructions, cancel).await?
-            }
-            other => other?,
+        .await?;
+        Ok(compaction(messages, None, summary, instructions))
+    }
+
+    async fn compact_live(
+        &self,
+        log: &[Event],
+        next: ModelRequest,
+        provider: &dyn Provider,
+        instructions: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<Compaction, ProviderError> {
+        let note = session_note(log);
+        let (prompt, most) = match note {
+            Some(_) => (
+                short_compaction_prompt(instructions),
+                SHORT_SUMMARY_MAX_TOKENS,
+            ),
+            None => (compaction_prompt(instructions), SUMMARY_MAX_TOKENS),
         };
-        let fresh = vec![summary_message(&summary, instructions)];
-        Ok(Compaction {
-            tokens_after: messages_tokens(&fresh),
+        let (model, messages) = (next.model.clone(), next.messages.clone());
+        // The system prompt, the tools, the thinking and the effort stay as
+        // the session has them: a change to any would have the provider read
+        // the whole conversation again.
+        let warm = ModelRequest {
+            messages: request_messages(&messages, &prompt),
+            max_tokens: next.max_tokens.min(most),
+            purpose: RequestPurpose::Compaction,
+            ..next
+        };
+        let summary = match summarise(warm, provider, cancel.child_token()).await {
+            // Too long with its tools, or answered with a call to one.
+            Err(ProviderError::ContextTooLong(_)) => None,
+            Err(ProviderError::Other(why)) if why == EMPTY_SUMMARY => None,
+            other => Some(other?),
+        };
+        let summary = match summary {
+            Some(summary) => summary,
+            None => summarise_bare(&messages, provider, &model, &prompt, most, cancel).await?,
+        };
+        Ok(compaction(
+            &messages,
+            note.as_deref(),
             summary,
-            messages: fresh,
-            messages_before: messages.len(),
-            tokens_before,
-            usage,
-        })
+            instructions,
+        ))
     }
 }
 
@@ -461,5 +584,103 @@ mod tests {
         let short = vec![Message::user("a"), Message::user("b")];
         assert_eq!(half_cut(&short), Some(1));
         assert_eq!(half_cut(&[Message::user("a")]), None);
+    }
+
+    /// What the session of `conversation` would send next.
+    fn next() -> ModelRequest {
+        ModelRequest {
+            system: vec![SystemBlock::new("You are keel.")],
+            tools: vec![ToolSpec::new("Read", "Reads.", json!({"type": "object"}))],
+            ..ModelRequest::simple("m1", conversation())
+        }
+    }
+
+    fn log() -> Vec<Event> {
+        let message = Message::user("fix the build");
+        let origin = keel_core::event::InputOrigin::Terminal;
+        vec![Event::new(
+            0,
+            keel_core::event::EventKind::UserMessage { message, origin },
+        )]
+    }
+
+    async fn live(
+        p: &ScriptedProvider,
+        log: &[Event],
+        words: Option<&str>,
+    ) -> Result<Compaction, ProviderError> {
+        engine()
+            .compact_live(log, next(), p, words, CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_compaction_only_adds_to_the_next_request() {
+        let p = ScriptedProvider::new();
+        p.push_text("The build is fixed.");
+        let c = live(&p, &log(), Some("keep the names")).await.unwrap();
+
+        let reqs = p.requests();
+        assert_eq!(reqs.len(), 1);
+        let (req, next) = (&reqs[0], next());
+        assert_eq!(req.system, next.system);
+        assert_eq!(req.tools, next.tools);
+        assert_eq!(req.thinking, next.thinking);
+        assert_eq!(req.messages[..6], next.messages[..]);
+        assert_eq!(req.messages.len(), 7);
+        assert_eq!(
+            req.messages[6].text(),
+            short_compaction_prompt(Some("keep the names"))
+        );
+        assert_eq!(req.max_tokens, SHORT_SUMMARY_MAX_TOKENS);
+        assert_eq!(req.purpose, RequestPurpose::Compaction);
+
+        let text = c.messages[0].text();
+        let note = text.find("- fix the build").expect("the user's words");
+        let summary = text.find("The build is fixed.").expect("the summary");
+        assert!(note < summary, "{text}");
+        assert!(
+            text.ends_with("When compacting, the user said: keep the names"),
+            "{text}"
+        );
+        assert_eq!(c.summary, "The build is fixed.");
+        assert_eq!(c.messages_before, 6);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_log_with_nothing_in_it_asks_for_the_whole_summary() {
+        let p = ScriptedProvider::new();
+        p.push_text("all of it");
+        let c = live(&p, &[], None).await.unwrap();
+        let req = &p.requests()[0];
+        assert_eq!(req.messages.last().unwrap().text(), compaction_prompt(None));
+        assert_eq!(req.max_tokens, SUMMARY_MAX_TOKENS);
+        assert!(c.messages[0].text().starts_with("Summary of the"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_compaction_falls_back_to_a_bare_request() {
+        let p = ScriptedProvider::new();
+        // A call in place of a summary, then a window too small for the tools.
+        p.push(p.tool_use_response(None, "t1", "Read", json!({})));
+        p.push_text("from the bare one");
+        p.push_error(ProviderError::ContextTooLong("too big".into()));
+        p.push_text("from the bare one");
+        for i in [1, 3] {
+            let c = live(&p, &log(), None).await.unwrap();
+            assert_eq!(c.summary, "from the bare one");
+            assert!(c.messages[0].text().contains("- fix the build"));
+            let req = &p.requests()[i];
+            assert!(req.tools.is_empty() && req.system.is_empty());
+            assert_eq!(req.thinking, ThinkingMode::Off);
+        }
+
+        // Any other failure is the caller's, at once.
+        p.push_error(ProviderError::Cancelled);
+        assert_eq!(
+            live(&p, &log(), None).await.unwrap_err(),
+            ProviderError::Cancelled
+        );
+        assert_eq!(p.requests().len(), 5);
     }
 }

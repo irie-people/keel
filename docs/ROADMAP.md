@@ -99,6 +99,8 @@ on the same model.
    - *Short compactions.* The model writes only what the note cannot know:
      decisions and their reasons, what was tried, what comes next. In Irie's lab
      that took 7 to 12 s in place of 18 to 35, and lost no fact in ten rounds.
+     Built, with the note above but for the running commands and git. The request
+     for it only adds to the session's own, so a saved prompt is used again.
    - *Hand on:* a new session starts from the note, on any model or provider.
    - *Recall:* a tool that searches the logs of past sessions by words. At a 35B
      model's size, searching the other agents' records does about as well as a

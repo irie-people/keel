@@ -35,7 +35,7 @@ main. *In work* is a package of the current round. *Planned* names its round in
 |---|---|
 | Resume, continue, a log of every session | Built |
 | Fork, search | In work |
-| Compaction, by itself and on request | Built; short ones planned, 6 |
+| Compaction, by itself and on request | Built |
 | Rewind, checkpoints | In work |
 | A message in the middle of a turn | In work; pasting several lines then is planned, 5 |
 | Memory files | Planned, 6 |
@@ -67,5 +67,6 @@ main. *In work* is a package of the current round. *Planned* names its round in
 | Any provider, a local model by default, no account | Built |
 | A fixed prompt under 4,000 tokens | Built; a test for it is in work |
 | Tool calls a model wrote as text | Built |
-| Handoff notes without a model, recall, a line for the model, the ledger | Planned, 6 and 7 |
+| Handoff notes without a model | Built, for compactions; handing on to a new session is planned, 6 |
+| Recall, a line for the model, the ledger | Planned, 6 and 7 |
 | A hive | Planned, 8 |

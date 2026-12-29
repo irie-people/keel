@@ -8,7 +8,7 @@ mod mid_turn;
 mod rewind;
 
 use crate::*;
-use keel_core::event::{Event, EventKind, InputOrigin, TurnEnd};
+use keel_core::event::{Event, EventKind, InputOrigin, TurnEnd, transcript};
 use keel_core::message::{ContentBlock, Message, Role, check_transcript, tool_result_text};
 use keel_core::money::{Pricing, Usd};
 use keel_core::permission::{Approval, PermissionMode};
@@ -188,6 +188,24 @@ impl ContextEngine for TestContext {
             messages_before: messages.len(),
             usage: Usage::default(),
         })
+    }
+
+    async fn compact_live(
+        &self,
+        log: &[Event],
+        next: ModelRequest,
+        provider: &dyn Provider,
+        instructions: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<Compaction, ProviderError> {
+        // The whole log, and the request a turn would send.
+        assert!(matches!(log[0].kind, EventKind::SessionStarted { .. }));
+        assert_eq!(next.purpose, RequestPurpose::Turn);
+        let compacted = |e: &Event| matches!(e.kind, EventKind::Compacted { .. });
+        let since = log.iter().rposition(compacted).map_or(0, |at| at + 1);
+        assert_eq!(next.messages, transcript(&log[since..]));
+        self.compact(&next.messages, provider, &next.model, instructions, cancel)
+            .await
     }
 }
 

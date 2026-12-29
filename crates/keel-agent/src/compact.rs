@@ -70,13 +70,14 @@ impl AgentSession {
         self.log.show(EventKind::Status {
             text: "compacting the conversation".to_string(),
         });
+        let (_, log) = self.deps.store.load(self.session_id()).await?;
         let compaction = self
             .deps
             .context
-            .compact(
-                &self.messages,
+            .compact_live(
+                &log,
+                self.request(),
                 self.deps.provider.as_ref(),
-                &self.deps.model.id,
                 instructions.as_deref(),
                 cancel.clone(),
             )

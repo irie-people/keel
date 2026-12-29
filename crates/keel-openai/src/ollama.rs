@@ -11,7 +11,7 @@ use async_stream::stream;
 use async_trait::async_trait;
 use futures::StreamExt;
 use keel_core::message::tool_result_text;
-use keel_core::provider::ThinkingMode;
+use keel_core::provider::{RequestPurpose, ThinkingMode};
 use keel_core::tool::INVALID_INPUT_KEY;
 use keel_core::{
     CancellationToken, ContentBlock, Message, ModelInfo, ModelRequest, ModelResponse, Pricing,
@@ -777,9 +777,15 @@ impl Provider for OllamaProvider {
                 self.default_info(&request.model)
             }
         };
+        // A compaction keeps the session's thinking for the providers whose
+        // cache hangs on it. Here it only makes the user wait.
+        let mode = match request.purpose {
+            RequestPurpose::Compaction => ThinkingMode::Off,
+            _ => request.thinking,
+        };
         let opts = Options {
             num_ctx: u32::try_from(info.context_window).unwrap_or(DEFAULT_NUM_CTX),
-            think: resolve_think(self.think, info.supports_thinking, request.thinking),
+            think: resolve_think(self.think, info.supports_thinking, mode),
         };
         let body = build_body(&request, &opts, &BTreeMap::new());
         let url = format!("{}/api/chat", self.base);

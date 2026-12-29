@@ -1,8 +1,9 @@
 //! The context engine: how big the conversation is and how it is compacted.
 
 use crate::CancellationToken;
+use crate::event::Event;
 use crate::message::Message;
-use crate::provider::{Provider, ProviderError, SystemBlock, Usage};
+use crate::provider::{ModelRequest, Provider, ProviderError, SystemBlock, Usage};
 use crate::tool::ToolSpec;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,23 @@ pub trait ContextEngine: Send + Sync {
         instructions: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<Compaction, ProviderError>;
+
+    /// [`compact`](Self::compact) for a live session. `log` is all of it, from
+    /// its first event: an engine may take from it what a summary would only
+    /// repeat. `next` is the request the session would send now: one that only
+    /// adds to it finds the conversation in the provider's cache. By default
+    /// neither is looked at.
+    async fn compact_live(
+        &self,
+        _log: &[Event],
+        next: ModelRequest,
+        provider: &dyn Provider,
+        instructions: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<Compaction, ProviderError> {
+        self.compact(&next.messages, provider, &next.model, instructions, cancel)
+            .await
+    }
 }
 
 #[cfg(test)]

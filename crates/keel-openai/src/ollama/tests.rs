@@ -550,6 +550,22 @@ async fn stream_sends_discovered_think_and_context() {
 }
 
 #[tokio::test]
+async fn a_compaction_does_not_think_here() {
+    let (fake, base) = serve().await;
+    fake.script("/api/show", vec![Reply::ok(SHOW)]);
+    fake.script("/api/chat", vec![Reply::ok(REPLY)]);
+    let request = ModelRequest {
+        purpose: RequestPurpose::Compaction,
+        ..ModelRequest::simple("q", vec![Message::user("sum up")])
+    };
+    let p = provider(&base, 8192);
+    keel_core::provider::complete(&p, request, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(fake.bodies("/api/chat")[0]["think"], false);
+}
+
+#[tokio::test]
 async fn a_loaded_model_keeps_the_context_it_was_loaded_with() {
     for (ps, want) in [
         (
