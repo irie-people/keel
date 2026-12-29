@@ -1,22 +1,28 @@
 //! keel-tools: the file tools of keel: `Read`, `Write`, `Edit`, `Glob`, `Grep`
 //! and `LS`. Each is a [`keel_core::Tool`]; [`register_all`] adds the six to a
-//! registry. Tool names follow Claude Code's so permission rules carry over.
+//! registry. `MultiEdit` and `ApplyPatch` are added only when asked for by name
+//! ([`register_extra`]), since each listed tool costs every request its schema.
+//! Tool names follow Claude Code's so permission rules carry over.
 #![forbid(unsafe_code)]
 
+mod apply_patch;
 mod edit;
 mod glob;
 mod grep;
 mod ls;
+mod multi_edit;
 mod paths;
 mod read;
 mod write;
 
 use std::sync::Arc;
 
+pub use apply_patch::ApplyPatchTool;
 pub use edit::EditTool;
 pub use glob::GlobTool;
 pub use grep::GrepTool;
 pub use ls::LsTool;
+pub use multi_edit::MultiEditTool;
 pub use read::ReadTool;
 pub use write::WriteTool;
 
@@ -34,8 +40,15 @@ pub fn register_all(registry: &mut keel_core::ToolRegistry) {
 /// (`MultiEdit`, `ApplyPatch`). The names that are none of them come back,
 /// for the caller to report.
 pub fn register_extra(registry: &mut keel_core::ToolRegistry, names: &[String]) -> Vec<String> {
-    let _ = registry;
-    names.to_vec()
+    let mut unknown = Vec::new();
+    for name in names {
+        match name.as_str() {
+            "MultiEdit" => registry.register(Arc::new(MultiEditTool)),
+            "ApplyPatch" => registry.register(Arc::new(ApplyPatchTool)),
+            _ => unknown.push(name.clone()),
+        }
+    }
+    unknown
 }
 
 #[cfg(test)]
@@ -100,5 +113,39 @@ mod tests {
     #[test]
     fn specs_are_deterministic() {
         assert_eq!(registry().specs(), registry().specs());
+    }
+
+    #[test]
+    fn register_extra_adds_only_what_is_named_and_returns_the_rest() {
+        let cases: [(&[&str], &[&str], &[&str]); 4] = [
+            (
+                &["MultiEdit", "ApplyPatch"],
+                &["ApplyPatch", "MultiEdit"],
+                &[],
+            ),
+            (&["ApplyPatch"], &["ApplyPatch"], &[]),
+            (&["MultiEdit", "Teleport"], &["MultiEdit"], &["Teleport"]),
+            (&[], &[], &[]),
+        ];
+        for (asked, registered, unknown) in cases {
+            let asked: Vec<String> = asked.iter().map(|s| s.to_string()).collect();
+            let mut r = keel_core::ToolRegistry::new();
+            assert_eq!(register_extra(&mut r, &asked), unknown, "{asked:?}");
+            assert_eq!(r.names(), registered, "{asked:?}");
+        }
+    }
+
+    #[test]
+    fn extra_tools_write_and_their_specs_fit_their_token_caps() {
+        let mut r = keel_core::ToolRegistry::new();
+        register_extra(&mut r, &["MultiEdit".into(), "ApplyPatch".into()]);
+        for (name, cap) in [("MultiEdit", 110), ("ApplyPatch", 100)] {
+            let tool = r.get(name).unwrap();
+            let spec = tool.spec();
+            assert_eq!(spec.name, name);
+            let tokens = keel_core::util::estimate_tokens(&serde_json::to_string(&spec).unwrap());
+            assert!(tokens <= cap, "{name}: {tokens} tokens, cap {cap}");
+            assert_eq!(tool.access(&json!({})), keel_core::AccessKind::Write);
+        }
     }
 }

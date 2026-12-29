@@ -70,66 +70,106 @@ impl Tool for EditTool {
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let input: Input = parse_input(input)?;
         let path = ctx.resolve(&input.file_path);
-        if input.old_string == input.new_string {
-            return Err(ToolError::InvalidInput(
-                "old_string and new_string are the same; there is nothing to change".to_string(),
-            ));
-        }
-        if input.old_string.is_empty() {
-            return Err(ToolError::InvalidInput(
-                "old_string is empty; to create or replace a whole file use Write".to_string(),
-            ));
-        }
-        let meta = std::fs::metadata(&path)?;
-        if meta.is_dir() {
-            return Err(ToolError::InvalidInput(format!(
-                "{} is a directory, not a file",
-                path.display()
-            )));
-        }
-        ctx.files.check_before_edit(&path)?;
-        let old = String::from_utf8(std::fs::read(&path)?).map_err(|_| {
-            ToolError::InvalidInput(format!("{} is not valid UTF-8 text", path.display()))
-        })?;
-        let found = old.matches(&input.old_string).count();
-        if found == 0 {
-            return Err(ToolError::InvalidInput(format!(
-                "old_string was not found in {}; read the file again and copy the text exactly",
-                path.display()
-            )));
-        }
-        if found > 1 && !input.replace_all {
-            return Err(ToolError::InvalidInput(format!(
-                "old_string matches {found} places; add more context or set replace_all"
-            )));
-        }
-        let new = if input.replace_all {
-            old.replace(&input.old_string, &input.new_string)
-        } else {
-            old.replacen(&input.old_string, &input.new_string, 1)
-        };
-        atomic_write(&path, new.as_bytes())?;
-        ctx.files.record_read(&path, FileSnapshot::of(&path)?);
-
-        let count = if input.replace_all { found } else { 1 };
-        let noun = if count == 1 {
-            "replacement"
-        } else {
-            "replacements"
-        };
-        let diff = TextDiff::from_lines(&old, &new)
-            .unified_diff()
-            .context_radius(2)
-            .to_string();
-        let mut shown: Vec<&str> = diff.lines().take(DIFF_LINES).collect();
-        if diff.lines().count() > DIFF_LINES {
-            shown.push("…");
-        }
-        Ok(
-            ToolOutput::text(format!("Edited {} ({count} {noun})", path.display()))
-                .with_display(shown.join("\n")),
-        )
+        check_strings(&input.old_string, &input.new_string)?;
+        let old = load(ctx, &path)?;
+        let (new, count) = replace(
+            &old,
+            &input.old_string,
+            &input.new_string,
+            input.replace_all,
+            &path,
+        )?;
+        save(ctx, &path, &old, &new, count)
     }
+}
+
+// The steps of an edit, shared with `MultiEdit` so both refuse the same things
+// in the same words.
+
+/// Refuse a replacement that could not mean anything.
+pub(crate) fn check_strings(old_string: &str, new_string: &str) -> Result<(), ToolError> {
+    if old_string == new_string {
+        return Err(ToolError::InvalidInput(
+            "old_string and new_string are the same; there is nothing to change".to_string(),
+        ));
+    }
+    if old_string.is_empty() {
+        return Err(ToolError::InvalidInput(
+            "old_string is empty; to create or replace a whole file use Write".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// The text of a file that may be edited: it exists, was read and is unchanged.
+pub(crate) fn load(ctx: &ToolContext, path: &Path) -> Result<String, ToolError> {
+    let meta = std::fs::metadata(path)?;
+    if meta.is_dir() {
+        return Err(ToolError::InvalidInput(format!(
+            "{} is a directory, not a file",
+            path.display()
+        )));
+    }
+    ctx.files.check_before_edit(path)?;
+    String::from_utf8(std::fs::read(path)?)
+        .map_err(|_| ToolError::InvalidInput(format!("{} is not valid UTF-8 text", path.display())))
+}
+
+/// One exact replacement in `text`, and how many places it changed.
+pub(crate) fn replace(
+    text: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+    path: &Path,
+) -> Result<(String, usize), ToolError> {
+    let found = text.matches(old_string).count();
+    if found == 0 {
+        return Err(ToolError::InvalidInput(format!(
+            "old_string was not found in {}; read the file again and copy the text exactly",
+            path.display()
+        )));
+    }
+    if found > 1 && !replace_all {
+        return Err(ToolError::InvalidInput(format!(
+            "old_string matches {found} places; add more context or set replace_all"
+        )));
+    }
+    Ok(if replace_all {
+        (text.replace(old_string, new_string), found)
+    } else {
+        (text.replacen(old_string, new_string, 1), 1)
+    })
+}
+
+/// Write the edited text, record it as read and report the change.
+pub(crate) fn save(
+    ctx: &ToolContext,
+    path: &Path,
+    old: &str,
+    new: &str,
+    count: usize,
+) -> Result<ToolOutput, ToolError> {
+    atomic_write(path, new.as_bytes())?;
+    ctx.files.record_read(path, FileSnapshot::of(path)?);
+
+    let noun = if count == 1 {
+        "replacement"
+    } else {
+        "replacements"
+    };
+    let diff = TextDiff::from_lines(old, new)
+        .unified_diff()
+        .context_radius(2)
+        .to_string();
+    let mut shown: Vec<&str> = diff.lines().take(DIFF_LINES).collect();
+    if diff.lines().count() > DIFF_LINES {
+        shown.push("…");
+    }
+    Ok(
+        ToolOutput::text(format!("Edited {} ({count} {noun})", path.display()))
+            .with_display(shown.join("\n")),
+    )
 }
 
 #[cfg(test)]
