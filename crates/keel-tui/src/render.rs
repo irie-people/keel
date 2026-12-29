@@ -181,7 +181,7 @@ impl Renderer {
         let words = cut(&words, self.console.measure().saturating_sub(6));
         self.console.live(&format!(
             "{MARGIN}{} {}",
-            self.console.paint(Role::Accent, mark::RUNNING),
+            self.console.paint(Role::Accent, mark::WORKING),
             self.console.paint(role, &format!("{words}…"))
         ));
     }
@@ -324,7 +324,7 @@ impl Renderer {
                     let words = cut(&clean(text), self.console.measure().saturating_sub(6));
                     self.console.live(&format!(
                         "{MARGIN}{} {}",
-                        self.console.paint(Role::Accent, mark::RUNNING),
+                        self.console.paint(Role::Accent, mark::WORKING),
                         self.console.paint(Role::Quiet, &format!("{words}…"))
                     ));
                 } else {
@@ -421,9 +421,8 @@ pub fn welcome(console: &Console, model: &str, folder: &str, promise: &str) {
     let row = |text: String| console.writeln(&format!("{MARGIN}{text}"));
     console.writeln("");
     row(format!(
-        "{} {}  {}",
-        console.paint(Role::Accent, mark::KEEL),
-        console.paint(Role::Strong, "keel"),
+        "{}  {}",
+        console.paint(Role::Accent, "keel"),
         console.paint(
             Role::Quiet,
             &format!("{} · {}", clean(folder), friendly_model(&clean(model)))

@@ -59,14 +59,15 @@ impl Role {
     }
 }
 
-/// The marks that open a line.
+/// The marks that open a line. Those that say how a thing stands are Roots'
+/// state marks (its components.md, 2.1), so a sign means the same in Irie.
 pub mod mark {
-    pub const KEEL: &str = "◆";
     pub const PROMPT: &str = "›";
-    pub const RUNNING: &str = "○";
+    pub const WORKING: &str = "◐";
+    /// Not begun.
+    pub const IDLE: &str = "○";
     pub const DONE: &str = "✓";
-    pub const FAILED: &str = "✗";
-    pub const NOW: &str = "▸";
+    pub const FAILED: &str = "✕";
     pub const NOTE: &str = "·";
 }
 

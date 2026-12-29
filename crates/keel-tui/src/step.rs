@@ -154,8 +154,8 @@ pub fn plan_rows(items: &[(PlanMark, String)]) -> Vec<Vec<Span>> {
         .map(|(how, what)| {
             let (sign, sign_role, role) = match how {
                 PlanMark::Done => (mark::DONE, Role::Good, Role::Quiet),
-                PlanMark::Now => (mark::NOW, Role::Accent, Role::Strong),
-                PlanMark::Later => (mark::RUNNING, Role::Quiet, Role::Text),
+                PlanMark::Now => (mark::WORKING, Role::Accent, Role::Strong),
+                PlanMark::Later => (mark::IDLE, Role::Quiet, Role::Text),
             };
             vec![
                 Span::new(sign_role, sign),

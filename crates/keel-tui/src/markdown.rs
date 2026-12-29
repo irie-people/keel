@@ -6,7 +6,7 @@
 //! line that is redrawn in place.
 
 use crate::layout::{Span, cut, paint, spans_width, width, wrap};
-use crate::theme::{Role, clean};
+use crate::theme::{Role, clean, mark};
 
 /// Turns pieces of Markdown into finished rows.
 pub struct Markdown {
@@ -236,9 +236,9 @@ fn shape(line: &str) -> Shape {
     for bullet in ["- ", "* ", "+ "] {
         if let Some(body) = text.strip_prefix(bullet) {
             for (open, role, sign) in [
-                ("[ ] ", Role::Quiet, "○"),
-                ("[x] ", Role::Good, "✓"),
-                ("[X] ", Role::Good, "✓"),
+                ("[ ] ", Role::Quiet, mark::IDLE),
+                ("[x] ", Role::Good, mark::DONE),
+                ("[X] ", Role::Good, mark::DONE),
             ] {
                 if let Some(body) = body.strip_prefix(open) {
                     let first = vec![
