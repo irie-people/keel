@@ -19,13 +19,15 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// What print mode is started with.
 pub struct Start {
     /// Where the session works.
     pub cwd: PathBuf,
     pub from: OpenFrom,
-    /// The task; without one it is all of standard input.
+    /// The task; without one it is all of standard input, and with one what
+    /// is piped in comes after it.
     pub task: Option<String>,
     pub show_thinking: bool,
     pub format: OutputFormat,
@@ -51,18 +53,55 @@ impl Io {
     }
 }
 
+/// How long a task from the command line waits for input piped in beside it
+/// to begin. A program that starts keel may leave the input open and never
+/// write: such a keel must not wait for ever, nor for long.
+const INPUT_WAIT: Duration = Duration::from_secs(3);
+
+/// What stands between a task and the input that came with it.
+const INPUT_LABEL: &str = "The text below came with this task on standard input:";
+
 /// Run the task and say how it went: 0 when the turn completed, 1 when it
 /// ended any other way, 2 when it could not start.
 pub async fn run(console: &Console, factory: &Arc<Factory>, mut start: Start) -> ExitCode {
+    let piped = !std::io::stdin().is_terminal();
     let task = match start.task.take() {
+        Some(task) if piped => match console.read_all_within(INPUT_WAIT).await {
+            Some(input) => with_input(task, &input),
+            None => {
+                console.write_err(&silent_input());
+                task
+            }
+        },
         Some(task) => task,
-        None if std::io::stdin().is_terminal() => {
+        None if !piped => {
             console.write_err("keel: -p needs a task, as an argument or on stdin\n");
             return ExitCode::from(2);
         }
         None => console.read_all().await,
     };
     run_task(console, factory, start, task, Io::real()).await
+}
+
+/// What is said when input was waited for and did not come.
+fn silent_input() -> String {
+    format!(
+        "keel: nothing came on standard input in {} seconds, so the task goes without it.\n\
+         \x20     With `< /dev/null` keel does not wait. To wait for a slow command, pipe\n\
+         \x20     the task in with its output and give -p no task.\n",
+        INPUT_WAIT.as_secs()
+    )
+}
+
+/// The task, and after it what was piped in beside it. The task comes first,
+/// so that a list of sessions shows it. The input runs to the end of the
+/// message, so that nothing in it can be taken for its end.
+fn with_input(task: String, input: &str) -> String {
+    let input = input.trim_end().trim_start_matches(['\n', '\r']);
+    if input.trim().is_empty() {
+        return task;
+    }
+    format!("{task}\n\n{INPUT_LABEL}\n\n{input}")
 }
 
 /// [`run`] with the task in hand.

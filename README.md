@@ -48,6 +48,7 @@ keel                      # a prompt; the default model is the config's, else
 keel -m ollama/qwen4:35b-a3b-ud-q4_K_XL "explain this repo"
 keel -p "list the TODOs"  # print mode: answer on stdout, exit 0 when done
 keel -p --output-format json "list the TODOs"   # or stream-json, for programs
+git diff | keel -p "review this"   # what is piped in goes after the task
 keel --continue           # resume the newest session started here
 keel --fork ID            # start from a copy of a session
 keel rewind               # the prompts the newest session can go back to

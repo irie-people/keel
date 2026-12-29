@@ -234,3 +234,17 @@ async fn an_empty_task_is_refused_before_a_session_is_made() {
     assert_eq!(ran.console, "keel: the task is empty\n");
     assert!(lab.factory.store().list().await.unwrap().is_empty());
 }
+
+#[test]
+fn what_is_piped_in_comes_after_the_task() {
+    let task = || "why does it fail".to_string();
+    assert_eq!(
+        with_input(task(), "\nerror: no such file\n  at line 3\n\n"),
+        format!("why does it fail\n\n{INPUT_LABEL}\n\nerror: no such file\n  at line 3")
+    );
+    // The first line keeps the space it begins with.
+    assert!(with_input(task(), "  indented\n").ends_with("\n\n  indented"));
+    // Nothing piped in, or nothing but space: the task alone.
+    assert_eq!(with_input(task(), ""), task());
+    assert_eq!(with_input(task(), " \n\t\n"), task());
+}

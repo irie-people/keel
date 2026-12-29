@@ -18,6 +18,7 @@ use std::collections::VecDeque;
 use std::io::{IsTerminal, Read as _, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 const PASTE_ON: &str = "\x1b[?2004h";
@@ -626,14 +627,21 @@ impl Console {
     /// an argument).
     pub async fn read_all(&self) -> String {
         let mut reader = self.register(true);
-        let mut bytes = Vec::new();
-        while let Some(chunk) = reader.rx.recv().await {
-            match chunk {
-                Chunk::Eof => break,
-                Chunk::Bytes(b) => bytes.extend(b),
-            }
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
+        to_the_end(&mut reader, Vec::new()).await
+    }
+
+    /// As [`Console::read_all`], for input that may never come: a program
+    /// that starts keel can leave its input open and write nothing. `None`
+    /// when neither a byte nor the end came within `first`. Once a byte
+    /// came, the rest is waited for as long as it takes.
+    pub async fn read_all_within(&self, first: Duration) -> Option<String> {
+        let mut reader = self.register(true);
+        let bytes = match tokio::time::timeout(first, reader.rx.recv()).await {
+            Err(_) => return None,
+            Ok(None | Some(Chunk::Eof)) => return Some(String::new()),
+            Ok(Some(Chunk::Bytes(bytes))) => bytes,
+        };
+        Some(to_the_end(&mut reader, bytes).await)
     }
 
     /// Watch the keyboard while a turn runs: Ctrl-C ends the watch, anything
@@ -712,6 +720,17 @@ impl Drop for Inner {
             let _ = crossterm::terminal::disable_raw_mode();
         }
     }
+}
+
+/// What `reader` gets after `bytes`, up to the end of stdin.
+async fn to_the_end(reader: &mut ReaderGuard, mut bytes: Vec<u8>) -> String {
+    while let Some(chunk) = reader.rx.recv().await {
+        match chunk {
+            Chunk::Eof => break,
+            Chunk::Bytes(more) => bytes.extend(more),
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Unregisters the reader when dropped. Bytes still in its channel go back
@@ -814,6 +833,42 @@ mod tests {
         c.inner.deliver(Chunk::Bytes(b"a\nb".to_vec()));
         c.inner.deliver(Chunk::Eof);
         assert_eq!(c.read_all().await, "a\nb");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_that_never_comes_is_given_up_and_none_of_it_is_lost() {
+        let c = console();
+        let wait = Duration::from_secs(3);
+        let before = tokio::time::Instant::now();
+        assert_eq!(c.read_all_within(wait).await, None);
+        assert_eq!(before.elapsed(), wait);
+        // What comes later still waits for whoever reads next.
+        c.inner.deliver(Chunk::Bytes(b"late".to_vec()));
+        c.inner.deliver(Chunk::Eof);
+        assert_eq!(c.read_all().await, "late");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_that_began_is_read_to_its_end_however_long_that_takes() {
+        let c = console();
+        let wait = Duration::from_secs(3);
+        let (text, ()) = tokio::join!(c.read_all_within(wait), async {
+            c.inner.deliver(Chunk::Bytes(b"first".to_vec()));
+            tokio::time::sleep(wait * 100).await;
+            c.inner.deliver(Chunk::Bytes(b" and last".to_vec()));
+            c.inner.deliver(Chunk::Eof);
+        });
+        assert_eq!(text.as_deref(), Some("first and last"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn input_that_ends_at_once_is_empty_and_is_not_waited_for() {
+        let c = console();
+        c.inner.deliver(Chunk::Eof);
+        let before = tokio::time::Instant::now();
+        let text = c.read_all_within(Duration::from_secs(3)).await;
+        assert_eq!(text.as_deref(), Some(""));
+        assert_eq!(before.elapsed(), Duration::ZERO);
     }
 
     #[tokio::test]

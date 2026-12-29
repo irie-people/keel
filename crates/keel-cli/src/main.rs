@@ -65,10 +65,12 @@ pub struct Cli {
 
     /// Print mode: run the task, write the final answer to stdout and exit.
     ///
-    /// Without a task, all of standard input is the task. No one is asked
-    /// anything: what the permission mode does not allow is refused. keel's
-    /// own slash commands (/compact, /mode and the like) belong to the
-    /// prompt and are not run here; a skill or a command of yours is.
+    /// Without a task, all of standard input is the task. With one, what is
+    /// piped in goes to the model after it, as in:
+    /// git diff | keel -p "review this". No one is asked anything: what the
+    /// permission mode does not allow is refused. keel's own slash commands
+    /// (/compact, /mode and the like) belong to the prompt and are not run
+    /// here; a skill or a command of yours is.
     #[arg(short = 'p', long)]
     pub print: bool,
 
