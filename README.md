@@ -25,16 +25,17 @@ compaction, and two provider families: Anthropic's Messages API and
 OpenAI-compatible servers, Ollama's native API included. Tried end to end on a
 local Ollama model, alone and as an Irie `+keel` session.
 
-Still stubs: `keel-policy` (permission rules and hooks), `keel-mcp` (MCP
-clients and `keel acp`) and `keel-swarm` (subagents and worktrees). The TUI is
-a line editor, not the ratatui viewport HANDOFF §4 describes, which also
-lists what each crate still lacks.
+Since 2026-12-29 it holds to permission rules and runs commands in a sandbox
+(below). Still stubs: `keel-mcp` (MCP clients and `keel acp`) and `keel-swarm`
+(subagents and worktrees); hooks are not written yet. The TUI is a line editor,
+not the ratatui viewport HANDOFF §4 describes. What comes next, and why, is in
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Running
 
 ```sh
-keel                      # a prompt; the default model is opus with Claude
-                          # credentials, else the first local Ollama model
+keel                      # a prompt; the default model is the config's, else
+                          # the local one Ollama has loaded, else opus
 keel -m ollama/qwen4:35b-a3b-ud-q4_K_XL "explain this repo"
 keel -p "list the TODOs"  # print mode: answer on stdout, exit 0 when done
 keel --continue           # resume the newest session started here
@@ -47,6 +48,42 @@ login` (a Console account): keel never uses a Claude subscription, since
 Anthropic's terms forbid it. Local models need nothing. Logs go to
 `~/.local/share/keel/keel.log` (`-v` for debug; `KEEL_LOG` sets a filter), never
 to the terminal.
+
+### Rules and the sandbox
+
+keel honours permission rules in Claude Code's syntax (`Read(~/private/**)`,
+`Bash(git push:*)`), from `[permissions]` in `~/.config/keel/config.toml`, from
+Claude Code's user and project `settings.json`, and from `--settings FILE`. A
+deny holds in every mode, for a shell command that names the path as for Read,
+and searches leave closed files out. A project's machine-local Claude Code
+settings are not read yet.
+
+On macOS, commands run under Seatbelt: they write to the working directory, temp
+folders and build caches, cannot read what a rule closes, and reach no network
+but this machine's own ports. So in `acceptEdits` they run without asking. A
+command that needs more asks for `unsandboxed`, and the user answers.
+`--no-sandbox` turns it off; so does a system without one, and each command then
+needs a yes or a rule.
+
+A project's `.keel/config.toml` came with the code, so it can only tighten:
+providers, allow rules, the mode and the model wait until its folder is in
+`trust` in your own config.
+
+```toml
+# ~/.config/keel/config.toml
+model = "ollama/qwen4:35b-a3b-ud-q4_K_XL"
+trust = ["~/work"]
+
+[providers.ollama]
+kind = "ollama"
+base_url = "http://127.0.0.1:11435"   # any server; a loaded model keeps its context
+
+[permissions]
+deny = ["Read(~/private/**)"]
+
+[sandbox]
+writable = ["~/scratch"]
+```
 
 Under Irie, a `generic` profile runs it; keel asks the terminal for bracketed
 paste while its prompt waits, which is how Irie knows it may paste a task:

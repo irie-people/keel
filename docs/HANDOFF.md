@@ -272,6 +272,12 @@ keel-cli runs them: a prompt, `-p`, `--resume`, `--continue`, `models`,
 `sessions`. keel-policy, keel-mcp and keel-swarm are stubs. The Irie profile
 below is live on the owner's machine with `args` for the local model.
 
+State on 2026-12-29: keel-policy has the rules (`load`, `RulePolicy`) and the
+command analysis, but no hooks and no persisted "always allow"; keel-exec has the
+Seatbelt sandbox (`Sandbox`), keel-core the `PermissionPolicy` and `PathGuard`
+traits they plug into. The order of what is left is in docs/ROADMAP.md, which
+wins over the lists here.
+
 Wave 2, after integration: an eval runner (keel vs. Claude Code vs. others on
 the same tasks), a daemon with resumable streams (sequence numbers, `after`,
 snapshot fallback, 20 s heartbeats: the T3 Code patterns in the
