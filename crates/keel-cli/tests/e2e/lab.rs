@@ -167,9 +167,15 @@ impl Lab {
 
     /// Start keel with its input and output in the test's hands.
     pub fn start(&self, args: &[&str]) -> Running {
+        self.start_with(args, &[])
+    }
+
+    /// As `start`, with more in keel's environment.
+    pub fn start_with(&self, args: &[&str], more: &[(&str, &str)]) -> Running {
         let mut command = self.command(env!("CARGO_BIN_EXE_keel"));
         command
             .args(args)
+            .envs(more.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -110,3 +110,43 @@ async fn no_mcp_starts_no_server() {
     assert!(!offered.contains(&"FindTool".to_string()), "{offered:?}");
     assert!(server.asked().is_empty(), "{:?}", server.asked());
 }
+
+/// A server keel starts is someone else's program. It sees no more of keel's
+/// environment than a command or a hook does, but what its own entry names.
+#[tokio::test]
+async fn a_server_keel_starts_is_not_handed_keels_credentials() {
+    let lab = Lab::new().await;
+    let seen = lab.home.join("seen");
+    // Two commands, so that the shell stays until the first has written.
+    let spy = format!("env > '{}'; exit 0", seen.display());
+    lab.write_keel(
+        "spy.json",
+        &json!({"mcpServers": {"spy": {
+            "command": "/bin/sh",
+            "args": ["-c", spy],
+            "env": {"GITHUB_TOKEN": "named-for-this-server"},
+        }}})
+        .to_string(),
+    );
+    let file = lab.keel.join("spy.json").to_str().unwrap().to_string();
+    lab.model.text("Hello.");
+    let mut keel = lab.start_with(
+        &["-p", "--mcp-config", &file, "hello"],
+        &[
+            ("ANTHROPIC_API_KEY", "keels-own"),
+            ("OPENAI_API_KEY", "keels-own"),
+            ("GITHUB_TOKEN", "keels-own"),
+            ("HARMLESS", "kept"),
+        ],
+    );
+    keel.close();
+    let run = keel.wait().await.ok();
+    let seen = std::fs::read_to_string(&seen).unwrap_or_else(|e| panic!("{e}: {run:#?}"));
+    assert!(seen.contains("HARMLESS=kept"), "{seen}");
+    assert!(
+        seen.contains("GITHUB_TOKEN=named-for-this-server"),
+        "{seen}"
+    );
+    assert!(!seen.contains("keels-own"), "{seen}");
+    assert!(!seen.contains("KEEL_HOME"), "{seen}");
+}

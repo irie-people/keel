@@ -80,12 +80,15 @@ pub fn mcp_servers(
     Ok(Servers { table, files })
 }
 
-/// How keel names itself to a server, and where a server's command starts.
+/// How keel names itself to a server, where a server's command starts, and
+/// what of keel's environment it is not given: a server is someone else's
+/// program, so it sees no more than a command or a hook does.
 pub fn client_options(project: &Path) -> ClientOptions {
     ClientOptions {
         name: "keel".to_string(),
         version: keel_core::VERSION.to_string(),
         cwd: project.to_path_buf(),
+        scrub_env_prefixes: ExecOptions::default().scrub_env_prefixes,
         ..ClientOptions::default()
     }
 }
