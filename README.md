@@ -5,9 +5,9 @@ Codex CLI, not a control plane. One static Rust binary, `keel`, that runs any
 model (Anthropic's Messages API, OpenAI-compatible servers, Ollama), keeps an
 append-only session log you can resume, fork and rewind, spends tokens
 carefully (byte-stable prompt prefix, compaction that rarely blocks), runs
-subagents as a swarm, and reads a project's existing Claude Code setup
-(CLAUDE.md, AGENTS.md, skills, commands, agents, permission rules and hooks),
-so what works today keeps working.
+subagents as a swarm, and reads a project's existing Claude Code setup:
+CLAUDE.md, AGENTS.md, permission rules and hooks as they stand, and skills,
+commands and agents from the folders you name. What works today keeps working.
 
 keel is free for anyone to use, under MIT or Apache-2.0, and whole by itself. It
 is also the engine that [Irie](https://github.com/irie-people/irie) is moving
@@ -24,11 +24,12 @@ The audit of 2026-12-13, what it found and changed, is in
 It runs. Since 2026-12-21 `keel` holds a working agent loop: a prompt in the
 terminal (or `-p` print mode), streaming replies, the Read, Write, Edit, Glob,
 Grep, LS, Bash and TodoWrite tools behind the permission modes, instruction
-files (CLAUDE.md, AGENTS.md, KEEL.md with `@` imports), an append-only session
-log under `~/.local/share/keel/sessions` with `--resume` and `--continue`,
-compaction, and two provider families: Anthropic's Messages API and
-OpenAI-compatible servers, Ollama's native API included. Tried end to end on a
-local Ollama model, alone and as an Irie `+keel` session.
+files with `@` imports (the project's CLAUDE.md and AGENTS.md and those of the
+folders above it, your own CLAUDE.md, and a KEEL.md of yours in keel's config
+folder), an append-only session log under `~/.local/share/keel/sessions` with
+`--resume` and `--continue`, compaction, and two provider families: Anthropic's
+Messages API and OpenAI-compatible servers, Ollama's native API included. Tried
+end to end on a local Ollama model, alone and as an Irie `+keel` session.
 
 Since 2026-12-29 it holds to permission rules and runs commands in a sandbox
 (below), and a session has the rest of what it needs: hooks in Claude Code's
@@ -44,7 +45,8 @@ viewport HANDOFF §4 describes. What comes next, and why, is in
 
 ```sh
 keel                      # a prompt; the default model is the config's, else
-                          # the local one Ollama has loaded, else opus
+                          # the one Ollama has loaded, else its first that
+                          # can use tools, else opus
 keel -m ollama/qwen4:35b-a3b-ud-q4_K_XL "explain this repo"
 keel -p "list the TODOs"  # print mode: answer on stdout, exit 0 when done
 keel -p --output-format json "list the TODOs"   # or stream-json, for programs
@@ -64,6 +66,11 @@ keel mcp                  # serve keel's sessions to another agent as MCP tools
 At the prompt, `/help` lists keel's own commands (`/rewind`, `/compact`,
 `/mode`, `/permissions`, `/hooks`, `/mcp`, `/skills` and more) beside yours.
 
+Skills, slash commands and agents are read from `skills/`, `commands/` and
+`agents/` in keel's config folder, and from a project's `.keel/` once you trust
+the project. Folders laid out the same way, Claude Code's among them, are read
+when `extensions.dirs` in your config names them.
+
 Claude models need `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ant auth
 login` (a Console account): keel never uses a Claude subscription, since
 Anthropic's terms forbid it. Local models need nothing. Logs go to
@@ -81,9 +88,15 @@ settings are not read yet.
 
 On macOS, commands run under Seatbelt: they write to the working directory, temp
 folders and build caches, cannot read what a rule closes, and reach no network
-but this machine's own ports. A command that needs more asks for `unsandboxed`,
-and the user answers. `--no-sandbox` turns it off; so does a system without one,
-and each command then needs a yes or a rule.
+but this machine's own ports. Started in your home folder or above it, keel
+opens no working directory for writing, so start it in a project. A command that
+needs more asks for `unsandboxed`, and the user answers. `--no-sandbox` turns it
+off; so does a system without one, and each command then needs a yes or a rule.
+
+Commands, hooks and the MCP servers keel starts do not get keel's own
+credentials: variables such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and
+`GITHUB_TOKEN` are taken out of their environment. A server gets the ones its
+entry names under `env`.
 
 The default mode is `auto`: reads, edits in the project and sandboxed commands
 run without asking, and only what would leave them asks. It is a boundary, not a
@@ -94,9 +107,12 @@ for each edit and command), `acceptEdits`, `plan` (reads only) and
 `bypassPermissions`; `permission_mode` in the config or `--permission-mode`
 chooses.
 
-A project's `.keel/config.toml` came with the code, so it can only tighten:
-providers, allow rules, the mode and the model wait until its folder is in
-`trust` in your own config.
+A project's `.keel/config.toml` came with the code. Until its folder is in
+`trust` in your own config, it can only tighten the rules (`ask` and `deny`) and
+tune how the model is used (effort, the length of an answer, when to compact):
+providers, allow rules, the mode, the model, hooks, MCP servers, more folders of
+skills and the sandbox's settings wait for trust. Inside a section, a trusted
+project changes only the keys it sets.
 
 ```toml
 # ~/.config/keel/config.toml
