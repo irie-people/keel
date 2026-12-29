@@ -9,7 +9,7 @@
 use keel_core::config::ContextConfig;
 use keel_core::message::{ContentBlock, Message, Role, ToolResultContent};
 use keel_core::provider::{
-    self, ModelRequest, RequestPurpose, StopReason, SystemBlock, ThinkingMode, ToolSpec,
+    self, ModelRequest, RequestPurpose, StopReason, SystemBlock, ThinkingMode, ToolSpec, Usage,
 };
 use keel_core::util::{IMAGE_TOKENS, estimate_tokens};
 use keel_core::{CancellationToken, Compaction, ContextEngine, Provider, ProviderError};
@@ -153,14 +153,14 @@ fn half_cut(messages: &[Message]) -> Option<usize> {
         .or_else(|| (1..mid).rev().find(clean))
 }
 
-/// Ask the model for a summary of `messages`.
+/// Ask the model for a summary of `messages`; with it, what the call used.
 async fn summarise(
     messages: &[Message],
     provider: &dyn Provider,
     model: &str,
     instructions: Option<&str>,
     cancel: CancellationToken,
-) -> Result<String, ProviderError> {
+) -> Result<(String, Usage), ProviderError> {
     let mut request = ModelRequest::simple(model, request_messages(messages, instructions));
     request.max_tokens = SUMMARY_MAX_TOKENS;
     request.thinking = ThinkingMode::Off;
@@ -175,7 +175,7 @@ async fn summarise(
     if summary.is_empty() {
         return Err(ProviderError::Other("empty summary".to_string()));
     }
-    Ok(summary)
+    Ok((summary, response.usage))
 }
 
 #[keel_core::async_trait]
@@ -206,7 +206,7 @@ impl ContextEngine for DefaultContextEngine {
             cancel.child_token(),
         )
         .await;
-        let summary = match first {
+        let (summary, usage) = match first {
             Err(ProviderError::ContextTooLong(why)) => {
                 let Some(cut) = half_cut(messages) else {
                     return Err(ProviderError::ContextTooLong(why));
@@ -226,6 +226,7 @@ impl ContextEngine for DefaultContextEngine {
             messages: fresh,
             messages_before: messages.len(),
             tokens_before,
+            usage,
         })
     }
 }

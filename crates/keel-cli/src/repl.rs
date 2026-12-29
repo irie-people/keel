@@ -239,6 +239,8 @@ fn report(
                 TurnEnd::Error => line.push_str(" · ended on an error"),
                 TurnEnd::MaxTurns => line.push_str(" · stopped at the turn limit"),
                 TurnEnd::Refusal => line.push_str(" · the model declined"),
+                TurnEnd::Stuck => line.push_str(" · stopped: the same call kept repeating"),
+                TurnEnd::Stopped => line.push_str(" · stopped by a hook"),
             }
             console.writeln(&console.dim(&line));
         }

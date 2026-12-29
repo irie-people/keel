@@ -11,15 +11,38 @@ use keel_core::provider::Usage;
 use keel_core::provider::{Effort, ModelInfo, Provider, ProviderError, SystemBlock, ThinkingMode};
 use keel_core::store::{SessionMeta, SessionStore, StoreError};
 use keel_core::tool::{FileTracker, PathGuard, ToolRegistry};
-use keel_core::{CancellationToken, ContextEngine};
+use keel_core::{
+    CancellationToken, CheckpointError, Checkpointer, ContextEngine, HookRunner, Inbox,
+    RewindReport,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-/// Where every event goes as it happens, persisted or not: the terminal, a
-/// host. Called in seq order, from the task that runs the turn.
-pub type EventSink = Arc<dyn Fn(&Event) + Send + Sync>;
+pub use keel_core::EventSink;
+
+/// The permission mode of a session, which a host may change while a turn
+/// runs. The loop looks at it before each model call and each tool call, and
+/// records a change as `ModeChanged`. A clone is the same switch.
+#[derive(Clone, Debug)]
+pub struct ModeSwitch(Arc<Mutex<PermissionMode>>);
+
+impl ModeSwitch {
+    pub fn new(mode: PermissionMode) -> Self {
+        Self(Arc::new(Mutex::new(mode)))
+    }
+
+    /// The mode wanted now.
+    pub fn get(&self) -> PermissionMode {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ask for `mode` from the next call on.
+    pub fn set(&self, mode: PermissionMode) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = mode;
+    }
+}
 
 /// The result text for a call left unanswered when a session ended.
 const ENDED_MID_CALL: &str = "this call was interrupted when the session ended";
@@ -47,6 +70,14 @@ pub struct AgentDeps {
     pub files: Arc<dyn FileTracker>,
     /// Receives every event as it happens.
     pub sink: EventSink,
+    /// The user's hooks. `NoHooks` runs none.
+    pub hooks: Arc<dyn HookRunner>,
+    /// Keeps the files as they were before a turn changed them, for a rewind.
+    /// `NoCheckpoints` keeps nothing.
+    pub checkpoints: Arc<dyn Checkpointer>,
+    /// What arrives while a turn runs: the user's steering and the news of
+    /// background work. The loop empties it before each model call.
+    pub inbox: Inbox,
 }
 
 /// How a session runs: what it starts from and its limits.
@@ -144,6 +175,12 @@ pub enum AgentError {
     /// report it with this variant.
     #[error("the session is busy with another turn")]
     Busy,
+    /// The files could not be put back.
+    #[error("checkpoint: {0}")]
+    Checkpoint(#[from] CheckpointError),
+    /// The session cannot go back to the point asked for.
+    #[error("cannot rewind: {0}")]
+    Rewind(String),
 }
 
 /// The event log of a session: numbers persisted events, appends them to the
@@ -201,6 +238,8 @@ pub struct AgentSession {
     pub(crate) log: Arc<Log>,
     pub(crate) messages: Vec<Message>,
     pub(crate) mode: PermissionMode,
+    /// The mode a host asked for; `sync_mode` takes it up.
+    pub(crate) switch: ModeSwitch,
     /// Tools the user allowed for the rest of the session.
     pub(crate) allowed_tools: BTreeSet<String>,
     /// The context the last reply used (its input plus its output) and the
@@ -236,6 +275,7 @@ impl AgentSession {
         let mut session = Self {
             session_cost: deps.model.pricing.map(|_| Usd::ZERO),
             mode: opts.mode,
+            switch: ModeSwitch::new(opts.mode),
             deps,
             opts,
             log,
@@ -286,7 +326,7 @@ impl AgentSession {
                 }
                 EventKind::PermissionAnswered {
                     call_id,
-                    approval: Approval::AllowAlways,
+                    approval: Approval::AllowAlways { .. },
                 } => {
                     if let Some(tool) = asked.get(call_id.as_str()) {
                         self.allowed_tools.insert((*tool).to_string());
@@ -375,6 +415,7 @@ impl AgentSession {
                 messages_before: compaction.messages_before,
                 tokens_before: compaction.tokens_before,
                 tokens_after: compaction.tokens_after,
+                usage: compaction.usage,
             })
             .await?;
         for message in &compaction.messages {
@@ -410,15 +451,50 @@ impl AgentSession {
     /// `run_turn` or `compact` (the store is async; this is not), so the log
     /// shows it before the prompt it applies to.
     pub fn set_mode(&mut self, mode: PermissionMode) {
-        if mode == self.mode {
-            return;
+        self.switch.set(mode);
+        self.sync_mode();
+    }
+
+    /// The handle a host changes the mode with while a turn runs.
+    pub fn mode_switch(&self) -> ModeSwitch {
+        self.switch.clone()
+    }
+
+    /// Take up a mode change made through the switch since the last look.
+    pub(crate) fn sync_mode(&mut self) {
+        let wanted = self.switch.get();
+        if wanted != self.mode {
+            self.mode = wanted;
+            self.pending.push(EventKind::ModeChanged { mode: wanted });
         }
-        self.mode = mode;
-        self.pending.push(EventKind::ModeChanged { mode });
+    }
+
+    /// Where steering and the news of background work reach this session.
+    pub fn inbox(&self) -> Inbox {
+        self.deps.inbox.clone()
+    }
+
+    /// Go back to just before the persisted event `to`, which must be a
+    /// user's prompt: the conversation is rebuilt without what came after
+    /// (the log keeps it, marked by a `Rewound` event), and with `files` the
+    /// work tree is put back to the checkpoint taken for that prompt's turn.
+    pub async fn rewind(&mut self, to: Seq, files: bool) -> Result<RewindReport, AgentError> {
+        let _ = (to, files);
+        Err(AgentError::Rewind(
+            "this build of keel cannot rewind yet".to_string(),
+        ))
+    }
+
+    /// End the session: persist what is queued and run the `SessionEnd`
+    /// hooks. The session must not be used afterwards.
+    pub async fn close(&mut self) -> Result<(), AgentError> {
+        self.flush_pending().await?;
+        Ok(())
     }
 
     /// Persist the events `set_mode` queued.
     pub(crate) async fn flush_pending(&mut self) -> Result<(), StoreError> {
+        self.sync_mode();
         for kind in std::mem::take(&mut self.pending) {
             self.log.persist(kind).await?;
         }

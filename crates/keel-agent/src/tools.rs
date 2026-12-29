@@ -168,6 +168,8 @@ impl AgentSession {
                     description: description.clone(),
                     access,
                     input: call.input.clone(),
+                    call_id: Some(call.id.clone()),
+                    always: None,
                 };
                 self.log
                     .persist(EventKind::PermissionAsked {
@@ -189,7 +191,7 @@ impl AgentSession {
                     .await?;
                 match approval {
                     Approval::AllowOnce => {}
-                    Approval::AllowAlways => {
+                    Approval::AllowAlways { .. } => {
                         self.allowed_tools.insert(call.name.clone());
                     }
                     Approval::Deny { feedback } => {
@@ -258,6 +260,8 @@ impl AgentSession {
             files: self.deps.files.clone(),
             limits: ToolLimits::default(),
             guard: self.deps.guard.clone(),
+            inbox: self.deps.inbox.clone(),
+            mode: self.mode,
             progress: ProgressSink::new(move |line| {
                 log.show(EventKind::ToolProgress {
                     call_id: progress_id.clone(),

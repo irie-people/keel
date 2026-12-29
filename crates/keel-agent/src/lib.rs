@@ -11,9 +11,11 @@
 //!
 //! Modules: `session` (start, resume, status, the event log), `turn` (the
 //! loop), `tools` (gating and running calls), `prompt` (the base system prompt
-//! and the environment block) and `todo` (the `TodoWrite` tool).
+//! and the environment block), `todo` (the `TodoWrite` tool) and `host` (a
+//! session behind the front-end contract, [`keel_core::SessionHost`]).
 #![forbid(unsafe_code)]
 
+pub mod host;
 mod prompt;
 mod session;
 mod todo;
@@ -25,6 +27,7 @@ mod tests;
 
 pub use prompt::{base_system_prompt, environment_block};
 pub use session::{
-    AgentDeps, AgentError, AgentSession, EventSink, SessionOptions, SessionStatus, TurnOutcome,
+    AgentDeps, AgentError, AgentSession, EventSink, ModeSwitch, SessionOptions, SessionStatus,
+    TurnOutcome,
 };
 pub use todo::TodoWriteTool;

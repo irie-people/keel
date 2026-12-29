@@ -1,7 +1,7 @@
 //! The session store: where a session's events are kept and read back.
 
-use crate::event::Event;
-use crate::ids::SessionId;
+use crate::event::{Event, EventKind};
+use crate::ids::{Seq, SessionId};
 use async_trait::async_trait;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,18 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub keel_version: String,
+    /// The session this one is a subagent of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionId>,
+    /// The agent definition it runs as (`explore`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The project folder, when `cwd` is a worktree of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_root: Option<PathBuf>,
+    /// The session this one was copied from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<SessionId>,
 }
 
 impl SessionMeta {
@@ -30,8 +42,25 @@ impl SessionMeta {
             created_at: Timestamp::now(),
             title: None,
             keel_version: crate::VERSION.to_string(),
+            parent: None,
+            agent: None,
+            project_root: None,
+            forked_from: None,
         }
     }
+}
+
+/// One place a search matched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub id: SessionId,
+    /// The event that matched.
+    pub seq: Seq,
+    /// The text around the match, on one line.
+    pub snippet: String,
+    /// The session's title, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Why the store failed.
@@ -43,6 +72,9 @@ pub enum StoreError {
     Io(String),
     #[error("corrupt session log {path}: {message}")]
     Corrupt { path: String, message: String },
+    /// The store does not have this ability (`search`).
+    #[error("this session store cannot {0}")]
+    Unsupported(&'static str),
 }
 
 impl From<std::io::Error> for StoreError {
@@ -64,9 +96,52 @@ pub trait SessionStore: Send + Sync {
     /// Every session, newest first.
     async fn list(&self) -> Result<Vec<SessionMeta>, StoreError>;
 
-    /// The newest session started in `cwd`, if any.
+    /// The newest session the user started in `cwd`, if any. A subagent's
+    /// session is never the one to continue.
     async fn latest(&self, cwd: &Path) -> Result<Option<SessionMeta>, StoreError> {
-        Ok(self.list().await?.into_iter().find(|m| m.cwd == cwd))
+        Ok(self
+            .list()
+            .await?
+            .into_iter()
+            .find(|m| m.cwd == cwd && m.parent.is_none()))
+    }
+
+    /// The events after `after`, oldest first: what a reader that has seen
+    /// up to `after` is missing.
+    async fn load_after(&self, id: &SessionId, after: Seq) -> Result<Vec<Event>, StoreError> {
+        let (_, events) = self.load(id).await?;
+        Ok(events.into_iter().filter(|e| e.seq > after).collect())
+    }
+
+    /// Copy a session as it was before event `before` (whole when `None`)
+    /// into a new one, and give the copy's meta. The original is not touched.
+    async fn fork(&self, id: &SessionId, before: Option<Seq>) -> Result<SessionMeta, StoreError> {
+        let (meta, events) = self.load(id).await?;
+        let copy = SessionMeta {
+            title: meta.title.clone(),
+            agent: meta.agent.clone(),
+            project_root: meta.project_root.clone(),
+            forked_from: Some(meta.id.clone()),
+            ..SessionMeta::new(meta.cwd.clone(), meta.model.clone())
+        };
+        self.create(&copy).await?;
+        let kept: Vec<Event> = events
+            .into_iter()
+            .filter(|e| before.is_none_or(|b| e.seq < b))
+            .map(|mut e| {
+                if let EventKind::SessionStarted { meta } = &mut e.kind {
+                    *meta = copy.clone();
+                }
+                e
+            })
+            .collect();
+        self.append(&copy.id, &kept).await?;
+        Ok(copy)
+    }
+
+    /// Sessions whose conversation mentions `query`, best first, at most `limit`.
+    async fn search(&self, _query: &str, _limit: usize) -> Result<Vec<SearchHit>, StoreError> {
+        Err(StoreError::Unsupported("search"))
     }
 
     /// A session whose id ends with `prefix_or_suffix` or equals it, when

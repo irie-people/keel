@@ -54,9 +54,34 @@ impl Default for ExecOptions {
     }
 }
 
+/// The background commands of one session. A clone is the same set.
+#[derive(Clone, Debug, Default)]
+pub struct Shells {
+    _private: (),
+}
+
+impl Shells {
+    /// How many background commands are still running.
+    pub fn running(&self) -> usize {
+        0
+    }
+
+    /// Stop every background command still running, each with its whole
+    /// process group. A session calls this when it closes.
+    pub async fn kill_all(&self) {}
+}
+
+/// What the caller keeps of the tools this crate registered.
+#[derive(Clone, Debug, Default)]
+pub struct ExecHandle {
+    /// The session's background commands.
+    pub shells: Shells,
+}
+
 /// Add every tool of this crate to `registry`.
-pub fn register_all(registry: &mut keel_core::ToolRegistry, options: ExecOptions) {
+pub fn register_all(registry: &mut keel_core::ToolRegistry, options: ExecOptions) -> ExecHandle {
     registry.register(Arc::new(BashTool::new(options)));
+    ExecHandle::default()
 }
 
 #[cfg(test)]

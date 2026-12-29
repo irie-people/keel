@@ -254,12 +254,12 @@ mod tests {
             },
             EventKind::PermissionAsked {
                 call_id: "c1".into(),
-                request: PermissionRequest {
-                    tool: "Read".into(),
-                    description: "Read a.txt".into(),
-                    access: AccessKind::Read,
-                    input: serde_json::json!({}),
-                },
+                request: PermissionRequest::new(
+                    "Read",
+                    "Read a.txt",
+                    AccessKind::Read,
+                    serde_json::json!({}),
+                ),
             },
             EventKind::PermissionAnswered {
                 call_id: "c1".into(),
@@ -272,6 +272,7 @@ mod tests {
                 messages_before: 10,
                 tokens_before: 1000,
                 tokens_after: 100,
+                usage: Usage::default(),
             },
             EventKind::TurnStarted,
             EventKind::TurnEnded {

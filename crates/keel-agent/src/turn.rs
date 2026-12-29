@@ -3,6 +3,7 @@
 use crate::session::{AgentError, AgentSession, TurnOutcome};
 use futures::StreamExt;
 use keel_core::CancellationToken;
+use keel_core::UserInput;
 use keel_core::context::ContextBudget;
 use keel_core::event::{EventKind, InputOrigin, TurnEnd};
 use keel_core::message::Message;
@@ -42,6 +43,16 @@ struct TurnState {
 }
 
 impl AgentSession {
+    /// Run one prompt, with the images that came with it, to the end of its
+    /// turn. Every front end sends its prompts through here.
+    pub async fn run_input(
+        &mut self,
+        input: UserInput,
+        cancel: CancellationToken,
+    ) -> Result<TurnOutcome, AgentError> {
+        self.run_turn(input.text, input.origin, cancel).await
+    }
+
     /// Run one prompt to the end of its turn: persist the user's message,
     /// then call the model, run its tool calls and send their results back
     /// until it stops, the user interrupts (`cancel`), or a limit is hit. A

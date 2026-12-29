@@ -1,6 +1,6 @@
 [package]
 name = "keel-swarm"
-description = "Subagents for keel: the Task tool, worktrees, the swarm board and lead"
+description = "Subagents for keel: the Task tool and worktrees of their own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

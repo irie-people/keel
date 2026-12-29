@@ -27,6 +27,9 @@ keel-ext = { path = "crates/keel-ext" }
 keel-mcp = { path = "crates/keel-mcp" }
 keel-swarm = { path = "crates/keel-swarm" }
 keel-tui = { path = "crates/keel-tui" }
+keel-hooks = { path = "crates/keel-hooks" }
+keel-checkpoint = { path = "crates/keel-checkpoint" }
+keel-acp = { path = "crates/keel-acp" }
 
 anyhow = "=1.0.105"
 async-stream = "=0.3.6"

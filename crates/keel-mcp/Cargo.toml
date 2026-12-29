@@ -1,6 +1,6 @@
 [package]
 name = "keel-mcp"
-description = "MCP client and ACP agent server for keel"
+description = "The Model Context Protocol for keel: a client for MCP servers, and keel as a server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,6 +28,7 @@ url.workspace = true
 keel-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 axum.workspace = true
+tempfile.workspace = true
 tower.workspace = true
 
 [lints]

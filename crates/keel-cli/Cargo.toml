@@ -25,7 +25,11 @@ keel-ext.workspace = true
 keel-mcp.workspace = true
 keel-swarm.workspace = true
 keel-tui.workspace = true
+keel-hooks.workspace = true
+keel-checkpoint.workspace = true
+keel-acp.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 clap.workspace = true
 dirs.workspace = true
 futures.workspace = true
@@ -42,6 +46,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 keel-core = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
+axum.workspace = true
 tempfile.workspace = true
 
 [lints]

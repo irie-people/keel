@@ -319,7 +319,7 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
     let spill_dir = data_dir.join("spill");
     let mut tools = ToolRegistry::new();
     keel_tools::register_all(&mut tools);
-    keel_exec::register_all(
+    let _exec = keel_exec::register_all(
         &mut tools,
         ExecOptions {
             spill_dir: Some(spill_dir.clone()),
@@ -353,6 +353,9 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
         store,
         files: Arc::new(InMemoryFileTracker::new()),
         sink,
+        hooks: Arc::new(keel_core::NoHooks),
+        checkpoints: Arc::new(keel_core::NoCheckpoints),
+        inbox: keel_core::Inbox::new(),
     };
     let opts = SessionOptions {
         meta,

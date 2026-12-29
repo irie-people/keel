@@ -84,6 +84,32 @@ pub struct PermissionRequest {
     pub access: AccessKind,
     /// The call's input, for a prompt that wants to show more.
     pub input: Value,
+    /// The `tool_use` block's id, for a front end that already shows the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    /// The rule an "always" would add for the session (`Bash(cargo test:*)`),
+    /// when the policy can name one, so the user sees what they would allow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub always: Option<String>,
+}
+
+impl PermissionRequest {
+    /// A request with no call id and no rule on offer.
+    pub fn new(
+        tool: impl Into<String>,
+        description: impl Into<String>,
+        access: AccessKind,
+        input: Value,
+    ) -> Self {
+        Self {
+            tool: tool.into(),
+            description: description.into(),
+            access,
+            input,
+            call_id: None,
+            always: None,
+        }
+    }
 }
 
 /// What the policy says about a call before anyone is asked.
@@ -147,6 +173,28 @@ pub struct PolicyCall<'a> {
 /// Decides about a call before anyone is asked.
 pub trait PermissionPolicy: Send + Sync {
     fn evaluate(&self, call: &PolicyCall<'_>) -> Decision;
+
+    /// The narrowest rule that would allow this call and its like
+    /// (`Bash(cargo test:*)`, `Edit(src/**)`), offered to the user as
+    /// "always". `None` when the policy keeps no rules or has none to offer.
+    fn suggest(&self, _call: &PolicyCall<'_>) -> Option<String> {
+        None
+    }
+
+    /// Add an allow rule for the rest of this session; nothing is saved.
+    /// Deny and ask rules still win over it. The error says why the rule
+    /// could not be added, for the user.
+    fn allow_for_session(&self, rule: &str) -> Result<(), String> {
+        Err(format!(
+            "this policy keeps no rules, so it cannot add {rule:?}"
+        ))
+    }
+
+    /// Whether the rules refuse every call of `tool`, so that it is not
+    /// offered to the model at all.
+    fn hides(&self, _tool: &str) -> bool {
+        false
+    }
 }
 
 /// The permission mode and nothing else.
@@ -164,8 +212,13 @@ impl PermissionPolicy for ModePolicy {
 #[serde(tag = "approval", rename_all = "snake_case")]
 pub enum Approval {
     AllowOnce,
-    /// Allow this call and every later call of the same tool this session.
-    AllowAlways,
+    /// Allow this call, and for the rest of the session every call `rule`
+    /// matches. With no rule (an answer in a log from before rules, a front
+    /// end that was offered none) it allows this call only.
+    AllowAlways {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule: Option<String>,
+    },
     Deny {
         /// What the user said instead, passed to the model.
         #[serde(default)]
@@ -175,7 +228,7 @@ pub enum Approval {
 
 impl Approval {
     pub fn allowed(&self) -> bool {
-        matches!(self, Approval::AllowOnce | Approval::AllowAlways)
+        matches!(self, Approval::AllowOnce | Approval::AllowAlways { .. })
     }
 }
 
@@ -231,13 +284,67 @@ mod tests {
     #[test]
     fn approvals_know_whether_they_allow() {
         assert!(Approval::AllowOnce.allowed());
-        assert!(Approval::AllowAlways.allowed());
+        assert!(Approval::AllowAlways { rule: None }.allowed());
         assert!(
             !Approval::Deny {
                 feedback: String::new()
             }
             .allowed()
         );
+    }
+
+    #[test]
+    fn an_always_carries_its_rule_and_old_answers_still_parse() {
+        let old: Approval = serde_json::from_str(r#"{"approval":"allow_always"}"#).unwrap();
+        assert_eq!(old, Approval::AllowAlways { rule: None });
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"approval":"allow_always"}"#
+        );
+        let ruled = Approval::AllowAlways {
+            rule: Some("Bash(cargo test:*)".into()),
+        };
+        let json = serde_json::to_string(&ruled).unwrap();
+        assert_eq!(serde_json::from_str::<Approval>(&json).unwrap(), ruled);
+    }
+
+    #[test]
+    fn a_request_from_an_old_log_has_no_rule_on_offer() {
+        let old = r#"{"tool":"Bash","description":"Bash ls","access":"execute","input":{"command":"ls"}}"#;
+        let request: PermissionRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            request,
+            PermissionRequest::new(
+                "Bash",
+                "Bash ls",
+                AccessKind::Execute,
+                serde_json::json!({"command": "ls"})
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&request)
+                .unwrap()
+                .matches("always")
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn the_mode_policy_keeps_no_rules() {
+        let input = serde_json::json!({});
+        let call = PolicyCall {
+            tool: "Bash",
+            input: &input,
+            access: AccessKind::Execute,
+            paths: &[],
+            cwd: Path::new("/home/alice/project"),
+            mode: PermissionMode::Default,
+            contained: false,
+        };
+        assert_eq!(ModePolicy.suggest(&call), None);
+        assert!(ModePolicy.allow_for_session("Bash(ls:*)").is_err());
+        assert!(!ModePolicy.hides("Bash"));
     }
 
     #[test]

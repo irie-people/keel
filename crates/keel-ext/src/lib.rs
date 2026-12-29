@@ -6,6 +6,10 @@
 //! other than the ones named in [`load_instructions`] and the files they import.
 #![forbid(unsafe_code)]
 
+mod catalog;
+
+pub use catalog::{builtin_agents, discover, listing, register};
+
 use keel_core::util::expand_tilde;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

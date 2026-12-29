@@ -2,7 +2,7 @@
 
 use crate::CancellationToken;
 use crate::message::Message;
-use crate::provider::{Provider, ProviderError, SystemBlock};
+use crate::provider::{Provider, ProviderError, SystemBlock, Usage};
 use crate::tool::ToolSpec;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,9 @@ pub struct Compaction {
     pub tokens_before: u64,
     /// The estimate after, in tokens.
     pub tokens_after: u64,
+    /// What the summarising call used, so the session's totals include it.
+    #[serde(default)]
+    pub usage: Usage,
 }
 
 /// Estimates the context and compacts it. keel-context has the default.

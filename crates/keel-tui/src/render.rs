@@ -130,7 +130,28 @@ impl Renderer {
                     self.console.ensure_line_start();
                 }
             }
+            EventKind::Warning { text } => {
+                self.close_thinking();
+                self.note(&format!("{}\n", self.console.yellow(&format!("! {text}"))));
+            }
+            EventKind::HookRan { event, message, .. } => {
+                if !message.is_empty() {
+                    let text = format!("· hook {event}: {message}");
+                    self.note(&format!("{}\n", self.console.dim(&text)));
+                }
+            }
+            EventKind::Rewound { to_seq, files } => {
+                let what = if *files {
+                    "the conversation and the files"
+                } else {
+                    "the conversation"
+                };
+                let text = format!("· rewound {what} to before event {to_seq}");
+                self.note(&format!("{}\n", self.console.dim(&text)));
+            }
             EventKind::SessionStarted { .. }
+            | EventKind::CheckpointTaken { .. }
+            | EventKind::Unknown
             | EventKind::UserMessage { .. }
             | EventKind::SystemNote { .. }
             | EventKind::ToolResults { .. }

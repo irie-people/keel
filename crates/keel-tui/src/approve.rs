@@ -4,9 +4,10 @@ use crate::console::{Answer, Console};
 use keel_core::async_trait;
 use keel_core::permission::{Approval, Approver, PermissionRequest};
 
-/// Asks on the console: `y` or Enter allows once, `a` allows the tool for the
-/// rest of the session, `n` refuses, and any other text refuses with that
-/// text as the reason the model reads.
+/// Asks on the console: `y` or Enter allows once, `a` allows calls like this
+/// one for the rest of the session (the question names the rule that would
+/// be added, when there is one), `n` refuses, and any other text refuses with
+/// that text as the reason the model reads.
 pub struct TerminalApprover {
     console: Console,
 }
@@ -17,12 +18,15 @@ impl TerminalApprover {
     }
 }
 
-/// Turn an answer into an approval.
-pub fn parse_answer(answer: &str) -> Approval {
+/// Turn an answer into an approval. `always` is the rule the request offers
+/// for an "always" answer, if any.
+pub fn parse_answer(answer: &str, always: Option<&str>) -> Approval {
     let a = answer.trim();
     match a.to_ascii_lowercase().as_str() {
         "" | "y" | "yes" => Approval::AllowOnce,
-        "a" | "always" => Approval::AllowAlways,
+        "a" | "always" => Approval::AllowAlways {
+            rule: always.map(str::to_string),
+        },
         "n" | "no" => Approval::Deny {
             feedback: String::new(),
         },
@@ -63,12 +67,13 @@ impl Approver for TerminalApprover {
         for line in detail_lines(request) {
             self.console.writeln(&self.console.dim(&line));
         }
-        let prompt = format!(
-            "  allow? {} ",
-            self.console.dim("[y]es / [a]lways / [n]o, or say why not:")
-        );
+        let choices = match &request.always {
+            Some(rule) => format!("[y]es / [a]lways allow {rule} / [n]o, or say why not:"),
+            None => "[y]es / [a]lways / [n]o, or say why not:".to_string(),
+        };
+        let prompt = format!("  allow? {} ", self.console.dim(&choices));
         match self.console.question(&prompt).await {
-            Answer::Line(answer) => parse_answer(&answer),
+            Answer::Line(answer) => parse_answer(&answer, request.always.as_deref()),
             Answer::Interrupt | Answer::Eof => Approval::Deny {
                 feedback: "the user interrupted".to_string(),
             },
@@ -83,17 +88,26 @@ mod tests {
 
     #[test]
     fn answers_map_to_approvals() {
-        assert_eq!(parse_answer(""), Approval::AllowOnce);
-        assert_eq!(parse_answer("Y"), Approval::AllowOnce);
-        assert_eq!(parse_answer(" always "), Approval::AllowAlways);
+        assert_eq!(parse_answer("", None), Approval::AllowOnce);
+        assert_eq!(parse_answer("Y", None), Approval::AllowOnce);
         assert_eq!(
-            parse_answer("n"),
+            parse_answer(" always ", None),
+            Approval::AllowAlways { rule: None }
+        );
+        assert_eq!(
+            parse_answer("a", Some("Bash(cargo test:*)")),
+            Approval::AllowAlways {
+                rule: Some("Bash(cargo test:*)".to_string())
+            }
+        );
+        assert_eq!(
+            parse_answer("n", Some("Bash(cargo test:*)")),
             Approval::Deny {
                 feedback: String::new()
             }
         );
         assert_eq!(
-            parse_answer("use the test runner instead"),
+            parse_answer("use the test runner instead", None),
             Approval::Deny {
                 feedback: "use the test runner instead".to_string()
             }
@@ -103,21 +117,21 @@ mod tests {
     #[test]
     fn bash_shows_the_command_when_the_description_cut_it() {
         let long = "x".repeat(200);
-        let req = PermissionRequest {
-            tool: "Bash".to_string(),
-            description: "Bash list files".to_string(),
-            access: AccessKind::Execute,
-            input: serde_json::json!({"command": long}),
-        };
+        let req = PermissionRequest::new(
+            "Bash",
+            "Bash list files",
+            AccessKind::Execute,
+            serde_json::json!({"command": long}),
+        );
         let lines = detail_lines(&req);
         assert_eq!(lines.len(), 1);
         assert!(lines[0].ends_with(&"x".repeat(200)));
-        let short = PermissionRequest {
-            tool: "Bash".to_string(),
-            description: "Bash ls".to_string(),
-            access: AccessKind::Execute,
-            input: serde_json::json!({"command": "ls"}),
-        };
+        let short = PermissionRequest::new(
+            "Bash",
+            "Bash ls",
+            AccessKind::Execute,
+            serde_json::json!({"command": "ls"}),
+        );
         assert!(detail_lines(&short).is_empty());
     }
 }

@@ -1,0 +1,25 @@
+{"seq":1,"ts":"2026-12-29T15:00:00Z","kind":"session_started","meta":{"id":"019b6a52-7c00-7000-8000-000000000001","cwd":"/home/alice/project","model":"ollama/example-model","created_at":"2026-12-29T15:00:00Z","keel_version":"0.1.0"}}
+{"seq":2,"ts":"2026-12-29T15:00:00Z","kind":"user_message","message":{"role":"user","content":[{"type":"text","text":"run the tests"}]},"origin":"terminal"}
+{"seq":3,"ts":"2026-12-29T15:00:00Z","kind":"turn_started"}
+{"seq":4,"ts":"2026-12-29T15:00:00Z","kind":"assistant_message","response":{"message":{"role":"assistant","content":[{"type":"text","text":"Running them."},{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"cargo test"}}]},"stop":{"type":"tool_use"},"usage":{"input_tokens":1200,"output_tokens":40,"cache_read_tokens":0,"cache_write_tokens":0},"model":"example-model","provider":"ollama","id":"m1"}}
+{"seq":5,"ts":"2026-12-29T15:00:00Z","kind":"permission_asked","call_id":"c1","request":{"tool":"Bash","description":"Run cargo test","access":"execute","input":{"command":"cargo test"}}}
+{"seq":6,"ts":"2026-12-29T15:00:00Z","kind":"permission_answered","call_id":"c1","approval":{"approval":"allow_always"}}
+{"seq":7,"ts":"2026-12-29T15:00:00Z","kind":"tool_started","call_id":"c1","name":"Bash","input":{"command":"cargo test"},"description":"Run cargo test"}
+{"seq":8,"ts":"2026-12-29T15:00:00Z","kind":"tool_finished","call_id":"c1","name":"Bash","is_error":false,"duration_ms":1500,"display":"ok"}
+{"seq":9,"ts":"2026-12-29T15:00:00Z","kind":"tool_results","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":[{"type":"text","text":"test result: ok"}]}]}}
+{"seq":10,"ts":"2026-12-29T15:00:00Z","kind":"assistant_message","response":{"message":{"role":"assistant","content":[{"type":"text","text":"All tests pass."}]},"stop":{"type":"end_turn"},"usage":{"input_tokens":1200,"output_tokens":40,"cache_read_tokens":0,"cache_write_tokens":0},"model":"example-model","provider":"ollama","id":"m2"}}
+{"seq":11,"ts":"2026-12-29T15:00:00Z","kind":"turn_ended","reason":"completed","usage":{"input_tokens":2400,"output_tokens":80,"cache_read_tokens":0,"cache_write_tokens":0},"cost":"0.010000","model_calls":2}
+{"seq":12,"ts":"2026-12-29T15:00:00Z","kind":"title","title":"Run the tests"}
+{"seq":13,"ts":"2026-12-29T15:00:00Z","kind":"mode_changed","mode":"acceptEdits"}
+{"seq":14,"ts":"2026-12-29T15:00:00Z","kind":"user_message","message":{"role":"user","content":[{"type":"text","text":"now delete the build folder"}]},"origin":"terminal"}
+{"seq":15,"ts":"2026-12-29T15:00:00Z","kind":"turn_started"}
+{"seq":16,"ts":"2026-12-29T15:00:00Z","kind":"assistant_message","response":{"message":{"role":"assistant","content":[{"type":"tool_use","id":"c2","name":"Bash","input":{"command":"rm -rf target"}}]},"stop":{"type":"tool_use"},"usage":{"input_tokens":1200,"output_tokens":40,"cache_read_tokens":0,"cache_write_tokens":0},"model":"example-model","provider":"ollama","id":"m3"}}
+{"seq":17,"ts":"2026-12-29T15:00:00Z","kind":"permission_asked","call_id":"c2","request":{"tool":"Bash","description":"Run rm -rf target","access":"execute","input":{"command":"rm -rf target"}}}
+{"seq":18,"ts":"2026-12-29T15:00:00Z","kind":"permission_answered","call_id":"c2","approval":{"approval":"deny","feedback":"keep it"}}
+{"seq":19,"ts":"2026-12-29T15:00:00Z","kind":"tool_results","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c2","content":[{"type":"text","text":"The user declined this call: keep it"}],"is_error":true}]}}
+{"seq":20,"ts":"2026-12-29T15:00:00Z","kind":"error","message":"the model server closed the connection","fatal":false}
+{"seq":21,"ts":"2026-12-29T15:00:00Z","kind":"turn_ended","reason":"error","usage":{"input_tokens":2400,"output_tokens":80,"cache_read_tokens":0,"cache_write_tokens":0},"model_calls":1}
+{"seq":22,"ts":"2026-12-29T15:00:00Z","kind":"compacted","summary":"The tests pass. The user wants the build folder kept.","messages_before":6,"tokens_before":2400,"tokens_after":300}
+{"seq":23,"ts":"2026-12-29T15:00:00Z","kind":"user_message","message":{"role":"user","content":[{"type":"text","text":"Summary of the work so far: the tests pass; keep the build folder."}]},"origin":"loop"}
+{"seq":24,"ts":"2026-12-29T15:00:00Z","kind":"system_note","text":"compacted on request"}
+{"seq":25,"ts":"2026-12-29T15:00:00Z","kind":"model_changed","model":"ollama/other-model"}

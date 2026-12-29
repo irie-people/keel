@@ -176,6 +176,7 @@ impl ContextEngine for TestContext {
             summary,
             messages: fresh,
             messages_before: messages.len(),
+            usage: Usage::default(),
         })
     }
 }
@@ -261,6 +262,9 @@ impl Setup {
             store: self.store.clone(),
             files: Arc::new(InMemoryFileTracker::new()),
             sink,
+            hooks: Arc::new(keel_core::NoHooks),
+            checkpoints: Arc::new(keel_core::NoCheckpoints),
+            inbox: keel_core::Inbox::new(),
         };
         let opts = SessionOptions {
             meta: self
@@ -346,6 +350,11 @@ fn kind_name(kind: &EventKind) -> &'static str {
         EventKind::ToolInputDelta { .. } => "tool_input_delta",
         EventKind::ToolProgress { .. } => "tool_progress",
         EventKind::Status { .. } => "status",
+        EventKind::HookRan { .. } => "hook_ran",
+        EventKind::CheckpointTaken { .. } => "checkpoint_taken",
+        EventKind::Rewound { .. } => "rewound",
+        EventKind::Warning { .. } => "warning",
+        EventKind::Unknown => "unknown",
     }
 }
 
@@ -637,7 +646,7 @@ async fn ask_then_deny_gives_feedback_result() {
 #[tokio::test(start_paused = true)]
 async fn ask_then_allow_always_skips_second_prompt() {
     let mut s = setup().tool(EchoTool::new(AccessKind::Execute));
-    s.approval = Approval::AllowAlways;
+    s.approval = Approval::AllowAlways { rule: None };
     let mut h = s.start().await;
     let r = reply(
         &h.p,
@@ -961,6 +970,7 @@ async fn compaction_persists_summary_and_fresh_history() {
             messages_before,
             tokens_before,
             tokens_after,
+            ..
         } => {
             assert_eq!(summary, "The user greeted; nothing else happened.");
             assert_eq!(*messages_before, 2);

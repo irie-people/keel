@@ -8,11 +8,13 @@
 //! held by the sandbox counted as safe to run in `acceptEdits`.
 #![forbid(unsafe_code)]
 
+mod hooks;
 mod paths;
 mod rules;
 mod settings;
 pub mod shell;
 
+pub use hooks::load_hooks;
 pub use paths::{Bases, PathPattern, real_path};
 pub use rules::{Rule, RuleError};
 pub use settings::{RuleList, Rules, SettingsError, Sources, load};

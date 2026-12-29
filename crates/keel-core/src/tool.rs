@@ -8,7 +8,9 @@
 
 use crate::CancellationToken;
 use crate::ids::SessionId;
+use crate::inbox::Inbox;
 use crate::message::ToolResultContent;
+use crate::permission::PermissionMode;
 use crate::util;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -188,6 +190,11 @@ pub struct ToolContext {
     pub progress: ProgressSink,
     /// Files a search must leave out of what it finds.
     pub guard: Arc<dyn PathGuard>,
+    /// Where a tool leaves news for the model that comes after its result,
+    /// such as a background command that ended.
+    pub inbox: Inbox,
+    /// The session's permission mode when the call started.
+    pub mode: PermissionMode,
 }
 
 /// Which files the tools may show. The gate refuses a call that names a closed
@@ -220,6 +227,7 @@ impl fmt::Debug for ToolContext {
             .field("call_id", &self.call_id)
             .field("cwd", &self.cwd)
             .field("limits", &self.limits)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
@@ -553,11 +561,37 @@ pub enum TodoStatus {
     Completed,
 }
 
+/// Tools the model is not shown up front: an MCP server may offer hundreds,
+/// and listing them all would cost every request their schemas. The model
+/// searches a source with [`FIND_TOOL`] and calls what it finds with
+/// [`CALL_TOOL`], so the request's own tool list never changes in a session.
+#[async_trait]
+pub trait ToolSource: Send + Sync {
+    /// A short name for messages (`mcp`).
+    fn name(&self) -> &str;
+
+    /// The specs that best match `query`, at most `limit`, best first. An
+    /// empty query lists what there is.
+    async fn find(&self, query: &str, limit: usize) -> Vec<ToolSpec>;
+
+    /// The tool of exactly that name.
+    async fn get(&self, name: &str) -> Option<Arc<dyn Tool>>;
+}
+
+/// The tool that searches the registry's sources. Input: `{query, limit?}`.
+pub const FIND_TOOL: &str = "FindTool";
+
+/// The tool that calls a tool found with [`FIND_TOOL`]. Input:
+/// `{name, input}`. The loop never runs it as itself: [`ToolRegistry::resolve`]
+/// turns the call into the tool it names before any rule or hook sees it.
+pub const CALL_TOOL: &str = "CallTool";
+
 /// The tools of a session, by name. A `BTreeMap`, so the specs sent to the
 /// model are in the same order every call and the prompt cache holds.
 #[derive(Clone, Default)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
+    sources: Vec<Arc<dyn ToolSource>>,
 }
 
 impl ToolRegistry {
@@ -593,6 +627,64 @@ impl ToolRegistry {
 
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
+    }
+
+    /// Add a source of tools that are found on demand.
+    pub fn add_source(&mut self, source: Arc<dyn ToolSource>) {
+        self.sources.push(source);
+    }
+
+    pub fn sources(&self) -> &[Arc<dyn ToolSource>] {
+        &self.sources
+    }
+
+    /// The tool a call really means, and its input: a registered tool, else
+    /// one a source has. A [`CALL_TOOL`] call is unwrapped to the tool it
+    /// names, so rules, hooks and the log see `mcp__server__tool` and never
+    /// the wrapper. It may not name itself or [`FIND_TOOL`].
+    pub async fn resolve(
+        &self,
+        name: &str,
+        input: Value,
+    ) -> Result<(Arc<dyn Tool>, Value), ToolError> {
+        if name != CALL_TOOL {
+            let tool = self.lookup(name).await?;
+            return Ok((tool, input));
+        }
+        if let Some(raw) = input.get(INVALID_INPUT_KEY) {
+            return Err(ToolError::InvalidInput(format!(
+                "the tool input was not valid JSON: {}",
+                util::truncate_middle(&raw.to_string(), 200)
+            )));
+        }
+        let Some(inner) = input.get("name").and_then(Value::as_str) else {
+            return Err(ToolError::InvalidInput(format!(
+                "{CALL_TOOL} needs \"name\", the tool to call, and \"input\", its input"
+            )));
+        };
+        if inner == CALL_TOOL || inner == FIND_TOOL {
+            return Err(ToolError::InvalidInput(format!(
+                "{CALL_TOOL} cannot call {inner}: call it directly"
+            )));
+        }
+        let inner_input = match input.get("input") {
+            None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+            Some(value) => value.clone(),
+        };
+        let tool = self.lookup(inner).await?;
+        Ok((tool, inner_input))
+    }
+
+    async fn lookup(&self, name: &str) -> Result<Arc<dyn Tool>, ToolError> {
+        if let Some(tool) = self.tools.get(name) {
+            return Ok(tool.clone());
+        }
+        for source in &self.sources {
+            if let Some(tool) = source.get(name).await {
+                return Ok(tool);
+            }
+        }
+        Err(ToolError::NotFound(format!("no tool named {name:?}")))
     }
 }
 
@@ -706,6 +798,123 @@ mod tests {
         let out = ToolError::Timeout(Duration::from_secs(3)).into_output();
         assert!(out.is_error);
         assert_eq!(out.text_content(), "timed out after 3s");
+    }
+
+    /// A source with one tool, `mcp__files__stat`.
+    struct OneTool;
+
+    #[async_trait]
+    impl ToolSource for OneTool {
+        fn name(&self) -> &str {
+            "one"
+        }
+
+        async fn find(&self, query: &str, limit: usize) -> Vec<ToolSpec> {
+            let spec = ToolSpec::new("mcp__files__stat", "Stats a file.", serde_json::json!({}));
+            if limit > 0 && spec.name.contains(query) {
+                vec![spec]
+            } else {
+                Vec::new()
+            }
+        }
+
+        async fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+            (name == "mcp__files__stat").then(|| Arc::new(Stat) as Arc<dyn Tool>)
+        }
+    }
+
+    struct Stat;
+
+    #[async_trait]
+    impl Tool for Stat {
+        fn name(&self) -> &str {
+            "mcp__files__stat"
+        }
+
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new(self.name(), "Stats a file.", serde_json::json!({}))
+        }
+
+        fn access(&self, _input: &Value) -> AccessKind {
+            AccessKind::Execute
+        }
+
+        async fn call(&self, _input: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::text("ok"))
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_finds_registered_and_sourced_tools_and_unwraps_call_tool() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(Stat));
+        registry.remove("mcp__files__stat");
+        assert!(registry.is_empty());
+        let missing = registry
+            .resolve("mcp__files__stat", serde_json::json!({}))
+            .await
+            .err();
+        assert_eq!(
+            missing,
+            Some(ToolError::NotFound(
+                "no tool named \"mcp__files__stat\"".into()
+            ))
+        );
+
+        registry.add_source(Arc::new(OneTool));
+        assert_eq!(registry.sources().len(), 1);
+        assert_eq!(registry.sources()[0].find("stat", 5).await.len(), 1);
+        // Sources add nothing to the specs the model is sent.
+        assert!(registry.specs().is_empty());
+
+        let (tool, input) = registry
+            .resolve("mcp__files__stat", serde_json::json!({"path": "a"}))
+            .await
+            .unwrap();
+        assert_eq!(tool.name(), "mcp__files__stat");
+        assert_eq!(input, serde_json::json!({"path": "a"}));
+
+        let wrapped = serde_json::json!({"name": "mcp__files__stat", "input": {"path": "b"}});
+        let (tool, input) = registry.resolve(CALL_TOOL, wrapped).await.unwrap();
+        assert_eq!(tool.name(), "mcp__files__stat");
+        assert_eq!(input, serde_json::json!({"path": "b"}));
+
+        // No input is an empty object, as a tool with no arguments expects.
+        let bare = serde_json::json!({"name": "mcp__files__stat"});
+        let (_, input) = registry.resolve(CALL_TOOL, bare).await.unwrap();
+        assert_eq!(input, serde_json::json!({}));
+    }
+
+    #[tokio::test]
+    async fn call_tool_cannot_wrap_itself_or_go_without_a_name() {
+        let mut registry = ToolRegistry::new();
+        registry.add_source(Arc::new(OneTool));
+        for inner in [CALL_TOOL, FIND_TOOL] {
+            let nested = serde_json::json!({"name": inner, "input": {}});
+            let err = registry.resolve(CALL_TOOL, nested).await.err();
+            assert!(
+                matches!(err, Some(ToolError::InvalidInput(ref m)) if m.contains("directly")),
+                "{err:?}"
+            );
+        }
+        let err = registry
+            .resolve(CALL_TOOL, serde_json::json!({"input": {}}))
+            .await
+            .err();
+        assert!(matches!(err, Some(ToolError::InvalidInput(_))), "{err:?}");
+        let err = registry
+            .resolve(CALL_TOOL, serde_json::json!({"name": "nope"}))
+            .await
+            .err();
+        assert!(matches!(err, Some(ToolError::NotFound(_))), "{err:?}");
+        let err = registry
+            .resolve(CALL_TOOL, serde_json::json!({INVALID_INPUT_KEY: "{\"name"}))
+            .await
+            .err();
+        assert!(
+            matches!(err, Some(ToolError::InvalidInput(ref m)) if m.contains("not valid JSON")),
+            "{err:?}"
+        );
     }
 
     #[test]

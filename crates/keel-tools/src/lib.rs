@@ -30,6 +30,14 @@ pub fn register_all(registry: &mut keel_core::ToolRegistry) {
     registry.register(Arc::new(LsTool));
 }
 
+/// Add the tools that are listed only when the config names them
+/// (`MultiEdit`, `ApplyPatch`). The names that are none of them come back,
+/// for the caller to report.
+pub fn register_extra(registry: &mut keel_core::ToolRegistry, names: &[String]) -> Vec<String> {
+    let _ = registry;
+    names.to_vec()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
