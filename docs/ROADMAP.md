@@ -53,7 +53,34 @@ on the same model.
 4. **Many hands.** The Task tool, subagents in worktrees, a model per role.
    Checkpoints per turn under hidden refs, rewind, and review to pull request.
    From T3 Code and Claude Code.
-5. **A pleasure to use.** The real terminal UI. From Crush, once its research is in.
+5. **A pleasure to use.** The real terminal UI: a command palette, a model
+   switch in mid-session that keeps the conversation, a notification when keel
+   waits for an answer and its window is not in front, a permission prompt that
+   does not cover what it is about. From Crush.
+
+## Local models first
+
+Crush's tracker shows where harnesses fail on local models, so these come before
+round 5. Its code and prompts stay out (FSL); these are ideas.
+
+1. **A tool call written as text** (Crush issue 2073, still open): some local
+   models answer with the call's JSON in place of a call. Recognise a reply that
+   is nothing but a call to a tool that exists, with a valid input, and run it
+   through the same gate as any other; else ask once for a real call. keel does
+   neither yet.
+2. **Never past the window** (issue 824: prompts that overflow, fail and loop).
+   Two compactions a turn is the cap today; prove it with a small window.
+3. **Discovery.** Ollama's models, their abilities and loaded context are found
+   already; do the same for LM Studio and llama.cpp servers.
+4. **Language servers as tools.** Definition, references and diagnostics, so a
+   small model looks up what it would guess, and hears at once when an edit does
+   not compile. A new crate, keel-lsp.
+5. **Tools from any command.** A few lines of config make a program a tool, with
+   its own permission for each action; no rebuild.
+
+Later, from the same report: one background server that several clients share, a
+limit on how much old tool output a session keeps (issue 4246: 4.8 GB in five
+months), usage by project.
 
 ## Known gaps
 
