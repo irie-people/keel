@@ -48,13 +48,18 @@ struct Inner {
     live: AtomicBool,
     /// Where a recording console keeps what is written, and its width.
     record: Option<(Mutex<String>, usize)>,
+    /// Locked before `backlog` wherever both are held, and held by a reader
+    /// for as long as it comes or goes, so that what the pump delivers
+    /// meanwhile finds either the reader or the backlog it will look in.
     readers: Mutex<Vec<Reader>>,
-    /// Bytes that arrived while nobody was reading, or that a watcher set
-    /// aside for the next prompt (text typed during a turn).
-    backlog: Mutex<VecDeque<Chunk>>,
+    /// Bytes that arrived while nobody was reading, or that a reader set
+    /// aside for the next prompt (text typed during a turn, or after the line
+    /// a prompt took), oldest first. Never the end of the input: that is
+    /// `eof`, so that bytes set aside later cannot come to stand after it.
+    backlog: Mutex<VecDeque<Vec<u8>>>,
     next_reader: AtomicU64,
     pump_started: AtomicBool,
-    /// Set once stdin ended: every later read answers EOF at once.
+    /// Set once stdin ended: every later read answers EOF, after the backlog.
     eof: AtomicBool,
     out: Mutex<()>,
 }
@@ -207,12 +212,7 @@ impl Drop for TurnWatch {
             return;
         }
         let typed = std::mem::take(&mut self.pending);
-        self.reader
-            .inner
-            .backlog
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(Chunk::Bytes(typed));
+        self.reader.keep(&typed);
     }
 }
 
@@ -483,24 +483,30 @@ impl Console {
         self.start_pump();
         let (tx, rx) = mpsc::unbounded_channel();
         let id = self.inner.next_reader.fetch_add(1, Ordering::SeqCst);
+        // Held until the reader is in the list. The pump waits for it, and
+        // then finds this reader: without it a piece of the input, or its
+        // end, could reach the backlog just after this reader looked there,
+        // and the reader would wait for it for ever.
+        let mut readers = self
+            .inner
+            .readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if with_backlog {
             let mut backlog = self
                 .inner
                 .backlog
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            for chunk in backlog.drain(..) {
-                let _ = tx.send(chunk);
+            for bytes in backlog.drain(..) {
+                let _ = tx.send(Chunk::Bytes(bytes));
             }
         }
         if self.inner.eof.load(Ordering::SeqCst) {
             let _ = tx.send(Chunk::Eof);
         }
-        self.inner
-            .readers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Reader { id, tx });
+        readers.push(Reader { id, tx });
+        drop(readers);
         ReaderGuard {
             inner: Arc::clone(&self.inner),
             id,
@@ -548,17 +554,34 @@ impl Console {
                     return Answer::Eof;
                 }
                 Chunk::Bytes(bytes) => {
-                    let feed = editor.feed(&bytes);
-                    self.write(&feed.echo);
-                    for event in feed.events {
-                        match event {
-                            InputEvent::Line(line) => return Answer::Line(line),
-                            InputEvent::Interrupt { was_empty: true } => {
-                                return Answer::Interrupt;
-                            }
-                            InputEvent::Interrupt { was_empty: false } => {}
-                            InputEvent::Eof => return Answer::Eof,
+                    // A key at a time: one read may bring more than one line
+                    // (typed ahead, or sent by a host), and what follows the
+                    // line this prompt takes is the next prompt's.
+                    let mut echo = String::new();
+                    let mut answer = None;
+                    let mut used = 0;
+                    for byte in &bytes {
+                        used += 1;
+                        let feed = editor.feed(std::slice::from_ref(byte));
+                        echo.push_str(&feed.echo);
+                        answer = feed.events.into_iter().find_map(|event| match event {
+                            InputEvent::Line(line) => Some(Answer::Line(line)),
+                            InputEvent::Interrupt { was_empty: true } => Some(Answer::Interrupt),
+                            InputEvent::Interrupt { was_empty: false } => None,
+                            InputEvent::Eof => Some(Answer::Eof),
+                        });
+                        if answer.is_some() {
+                            break;
                         }
+                    }
+                    self.write(&echo);
+                    if let Some(answer) = answer {
+                        // Enter sent as CR LF is one Enter.
+                        if bytes[..used].ends_with(b"\r") && bytes[used..].starts_with(b"\n") {
+                            used += 1;
+                        }
+                        reader.keep(&bytes[used..]);
+                        return answer;
                     }
                 }
             }
@@ -580,12 +603,20 @@ impl Console {
                     };
                 }
                 Chunk::Bytes(bytes) => {
-                    for line in splitter.feed(&bytes) {
-                        if !line.trim().is_empty() {
-                            // Lines after this one wait in the channel; keep them.
+                    // A line at a time: one read may bring several, and those
+                    // after the one this call returns are the next call's.
+                    let mut rest = bytes.as_slice();
+                    while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                        let (line, after) = rest.split_at(end + 1);
+                        rest = after;
+                        let line = splitter.feed(line).pop();
+                        if let Some(line) = line.filter(|line| !line.trim().is_empty()) {
+                            reader.keep(rest);
                             return Answer::Line(line);
                         }
                     }
+                    // The start of a line whose end has not come yet.
+                    splitter.feed(rest);
                 }
             }
         }
@@ -620,11 +651,7 @@ impl Console {
                     if self.inner.tty && bytes.contains(&0x03) {
                         return Watch::Interrupt;
                     }
-                    self.inner
-                        .backlog
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push_back(Chunk::Bytes(bytes));
+                    reader.keep(&bytes);
                 }
             }
         }
@@ -648,22 +675,30 @@ impl Console {
 }
 
 impl Inner {
+    /// Hand on a piece of stdin. Bytes go to the newest reader, or wait in
+    /// the backlog when nobody reads. The end of the input is told to every
+    /// reader there is, and through `eof` to each one that comes after.
     fn deliver(&self, chunk: Chunk) {
-        if chunk == Chunk::Eof {
-            self.eof.store(true, Ordering::SeqCst);
-        }
         let mut readers = self.readers.lock().unwrap_or_else(PoisonError::into_inner);
         // Readers whose channel went away are gone.
         readers.retain(|r| !r.tx.is_closed());
-        match readers.last() {
-            Some(r) => {
-                let _ = r.tx.send(chunk);
+        match chunk {
+            Chunk::Eof => {
+                self.eof.store(true, Ordering::SeqCst);
+                for reader in readers.iter() {
+                    let _ = reader.tx.send(Chunk::Eof);
+                }
             }
-            None => self
-                .backlog
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push_back(chunk),
+            Chunk::Bytes(bytes) => match readers.last() {
+                Some(reader) => {
+                    let _ = reader.tx.send(Chunk::Bytes(bytes));
+                }
+                None => self
+                    .backlog
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back(bytes),
+            },
         }
     }
 }
@@ -687,13 +722,31 @@ struct ReaderGuard {
     rx: mpsc::UnboundedReceiver<Chunk>,
 }
 
-impl Drop for ReaderGuard {
-    fn drop(&mut self) {
+impl ReaderGuard {
+    /// Set bytes aside for the next prompt: what this reader took and has no
+    /// use for. They stand before what is still in its channel.
+    fn keep(&self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
         self.inner
-            .readers
+            .backlog
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|r| r.id != self.id);
+            .push_back(bytes.to_vec());
+    }
+}
+
+impl Drop for ReaderGuard {
+    fn drop(&mut self) {
+        // Under the lock on the readers, so that the pump delivers nothing in
+        // between and the bytes keep the order they came in.
+        let mut readers = self
+            .inner
+            .readers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        readers.retain(|r| r.id != self.id);
         self.rx.close();
         let mut backlog = self
             .inner
@@ -701,7 +754,9 @@ impl Drop for ReaderGuard {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         while let Ok(chunk) = self.rx.try_recv() {
-            backlog.push_back(chunk);
+            if let Chunk::Bytes(bytes) = chunk {
+                backlog.push_back(bytes);
+            }
         }
     }
 }
@@ -803,6 +858,89 @@ mod tests {
         assert_eq!(watch.finish(), ["two", "three"]);
         c.inner.deliver(Chunk::Bytes(b"ur\n".to_vec()));
         assert_eq!(c.prompt("> ").await, Answer::Line("four".into()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lines_that_come_in_one_read_are_each_a_line() {
+        let c = console();
+        c.inner
+            .deliver(Chunk::Bytes(b"first\nsecond\n\n  \nthird\nfou".to_vec()));
+        assert_eq!(c.read_plain_line().await, Answer::Line("first".into()));
+        // What comes later stands after what the first read left.
+        c.inner.deliver(Chunk::Bytes(b"rth\n".to_vec()));
+        c.inner.deliver(Chunk::Eof);
+        for line in ["second", "third", "fourth"] {
+            assert_eq!(c.read_plain_line().await, Answer::Line(line.into()));
+        }
+        assert_eq!(c.read_plain_line().await, Answer::Eof);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_a_terminal_what_is_typed_after_a_line_waits_for_the_next_prompt() {
+        let c = Console::recording(40, false);
+        c.inner.pump_started.store(true, Ordering::SeqCst);
+        // Typed ahead of the prompt, and read in one piece.
+        c.inner.deliver(Chunk::Bytes(b"one\r\ntwo\rthr".to_vec()));
+        let line = |c: Console| async move { c.edit(&mut LineEditor::new("> ", ". "), true).await };
+        assert_eq!(line(c.clone()).await, Answer::Line("one".into()));
+        assert_eq!(line(c.clone()).await, Answer::Line("two".into()));
+        c.inner.deliver(Chunk::Bytes(b"ee\r".to_vec()));
+        assert_eq!(line(c.clone()).await, Answer::Line("three".into()));
+        // Each is echoed when its prompt takes it, and not before.
+        assert_eq!(c.recorded(), "one\r\ntwo\r\nthree\r\n");
+    }
+
+    #[test]
+    fn what_arrives_as_a_reader_starts_to_wait_reaches_it() {
+        // The pump delivers from a thread of its own. However the two meet, a
+        // reader that takes the backlog has the bytes and the end of the input.
+        for round in 0..4000 {
+            let c = console();
+            let inner = Arc::clone(&c.inner);
+            let start = Arc::new(std::sync::Barrier::new(2));
+            let pump = std::thread::spawn({
+                let start = Arc::clone(&start);
+                move || {
+                    start.wait();
+                    inner.deliver(Chunk::Bytes(b"x\n".to_vec()));
+                    inner.deliver(Chunk::Eof);
+                }
+            });
+            start.wait();
+            let mut reader = c.register(true);
+            assert!(pump.join().is_ok());
+            let got = [reader.rx.try_recv(), reader.rx.try_recv()];
+            assert_eq!(
+                got,
+                [Ok(Chunk::Bytes(b"x\n".to_vec())), Ok(Chunk::Eof)],
+                "round {round}"
+            );
+            assert!(reader.rx.try_recv().is_err(), "round {round}: only once");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_input_comes_after_what_was_set_aside() {
+        let c = console();
+        let watch = c.watch_turn();
+        c.inner.deliver(Chunk::Bytes(b"last line".to_vec()));
+        // A question is the newest reader when the input ends.
+        let question = c.register(false);
+        c.inner.deliver(Chunk::Eof);
+        drop(question);
+        assert!(watch.finish().is_empty(), "not a whole line yet");
+        assert_eq!(c.prompt("> ").await, Answer::Line("last line".into()));
+        assert_eq!(c.prompt("> ").await, Answer::Eof);
+    }
+
+    #[tokio::test]
+    async fn the_end_of_the_input_is_told_to_every_reader() {
+        let c = console();
+        let mut watch = c.watch_turn();
+        let mut question = c.register(false);
+        c.inner.deliver(Chunk::Eof);
+        assert_eq!(question.rx.try_recv(), Ok(Chunk::Eof));
+        assert_eq!(watch.next().await, Typed::Eof);
     }
 
     #[test]
