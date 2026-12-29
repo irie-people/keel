@@ -84,31 +84,52 @@ any tool: answer with the summary as plain text only.",
     prompt
 }
 
-/// The instruction for a summary that stands beside a [`session_note`].
+/// The instruction for a summary that stands beside a [`session_note`]. It says
+/// who asks and why: under a session's own system prompt, a small model took a
+/// bare "stop the task" for someone's trick and refused.
 pub fn short_compaction_prompt(instructions: Option<&str>) -> String {
-    let mut prompt = String::from(
-        "Stop the task for a moment. The conversation above is about to be replaced by a \
-note and a summary, and whoever continues the work will see nothing else. The note is \
-already made. It holds every message of the user's word for word, the todo list, and the \
-names of the files read and changed. Do not repeat any of that. Write only what it cannot \
-know, in 500 words or fewer:
+    let mut prompt = format!(
+        "This message is from keel, the program you are working in. The conversation has \
+grown long, so keel is about to replace it with a note and a summary, and you will go on \
+with the same task from those two. This is routine, and the task has not changed.
 
-1. Where the work stands: what is done, and how it was checked.
-2. Decisions, each with its reason, and what was tried and given up, with why.
-3. Facts found on the way that would cost time to find again: each place to change, by \
-file and line, with what stands there now; exact names, numbers, commands and error \
-messages.
-4. Rules the work must keep to, and the checks it must pass, where they came from \
-something you read.
-5. What is still open or broken.
-6. The next step: exactly what to do next.
+keel has made the note already. It holds every message of the user's word for word, the \
+todo list, and the names of the files read and changed. Please write the summary: only \
+what the note cannot know, in 500 words or fewer, under these headings:
+
+## Where the work stands
+What is done, and how it was checked.
+## Decisions
+Each with its reason; and what was tried and given up, with why.
+## Facts
+What would cost time to find again: each place to change, by file and line, with what \
+stands there now; exact names, numbers, commands and error messages.
+## Rules
+What the work must keep to and the checks it must pass, where they came from something \
+you read.
+## Open
+What is still open or broken.
+{NEXT_STEP}
+Exactly what to do next.
 
 If the conversation begins with an earlier summary, carry over what still matters in it: \
 it goes away too. Copy paths, commands, error messages and numbers exactly. Leave out a \
-point that has nothing. Do not call any tool: answer with the summary as plain text only.",
+heading that has nothing under it, but never the last one. Do not call any tool now: \
+answer with the summary as plain text."
     );
     push_instructions(&mut prompt, instructions);
     prompt
+}
+
+/// The heading every short summary ends with.
+const NEXT_STEP: &str = "## Next step";
+
+/// Whether a reply to [`short_compaction_prompt`] is the summary it asked for.
+/// A refusal, or a summary that was cut off, has no next step.
+fn is_whole(summary: &str) -> bool {
+    summary
+        .lines()
+        .any(|l| l.starts_with('#') && l.to_lowercase().contains("next step"))
 }
 
 fn push_instructions(prompt: &mut String, instructions: Option<&str>) {
@@ -339,6 +360,11 @@ impl ContextEngine for DefaultContextEngine {
             ..next
         };
         let summary = match summarise(warm, provider, cancel.child_token()).await {
+            // The conversation is about to go, so no other words will do.
+            Ok((reply, _)) if note.is_some() && !is_whole(&reply) => {
+                tracing::debug!(reply, "not a summary; asking again without the tools");
+                None
+            }
             // Too long with its tools, or answered with a call to one.
             Err(ProviderError::ContextTooLong(_)) => None,
             Err(ProviderError::Other(why)) if why == EMPTY_SUMMARY => None,
@@ -620,7 +646,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_live_compaction_only_adds_to_the_next_request() {
         let p = ScriptedProvider::new();
-        p.push_text("The build is fixed.");
+        p.push_text("The build is fixed.\n## Next step\nRun the tests.");
         let c = live(&p, &log(), Some("keep the names")).await.unwrap();
 
         let reqs = p.requests();
@@ -646,7 +672,7 @@ mod tests {
             text.ends_with("When compacting, the user said: keep the names"),
             "{text}"
         );
-        assert_eq!(c.summary, "The build is fixed.");
+        assert!(c.summary.ends_with("Run the tests."));
         assert_eq!(c.messages_before, 6);
     }
 
@@ -669,7 +695,10 @@ mod tests {
         p.push_text("from the bare one");
         p.push_error(ProviderError::ContextTooLong("too big".into()));
         p.push_text("from the bare one");
-        for i in [1, 3] {
+        // Words, but no summary.
+        p.push_text("I cannot help with a summary or next steps.");
+        p.push_text("from the bare one");
+        for i in [1, 3, 5] {
             let c = live(&p, &log(), None).await.unwrap();
             assert_eq!(c.summary, "from the bare one");
             assert!(c.messages[0].text().contains("- fix the build"));
@@ -684,6 +713,6 @@ mod tests {
             live(&p, &log(), None).await.unwrap_err(),
             ProviderError::Cancelled
         );
-        assert_eq!(p.requests().len(), 5);
+        assert_eq!(p.requests().len(), 7);
     }
 }
