@@ -65,7 +65,9 @@ pub struct Sources {
     /// More settings files, such as one a host writes for a session.
     pub extra: Vec<PathBuf>,
     /// Whether the project may allow things. Its deny and ask rules always
-    /// hold; its allow rules came with the code, so they wait for trust.
+    /// hold; its allow rules and hooks came with the code, so they wait for
+    /// trust. Judge it for the folder [`project_root`] finds, not for `cwd`: a
+    /// trusted folder says nothing about the settings of one above it.
     pub trust_project: bool,
 }
 
@@ -85,23 +87,50 @@ pub fn load(sources: &Sources) -> Result<Rules, SettingsError> {
         &here,
         true,
     )?;
-    if sources.claude {
-        let user = sources.home.join(".claude");
-        add_file(&mut rules, &user.join("settings.json"), &bases(&user), true)?;
-        if let Some(root) = project_root(&sources.cwd, &sources.home) {
-            let file = root.join(".claude").join("settings.json");
-            add_file(&mut rules, &file, &bases(&root), sources.trust_project)?;
-        }
-    }
-    for path in &sources.extra {
-        add_file(&mut rules, path, &here, true)?;
+    for file in files(sources) {
+        add_file(&mut rules, &file.path, &bases(&file.base), file.trusted)?;
     }
     Ok(rules)
 }
 
-/// The nearest folder from `cwd` up that has a `.claude`, the home folder's
-/// own aside.
-fn project_root(cwd: &Path, home: &Path) -> Option<PathBuf> {
+/// One settings file to read.
+pub(crate) struct SettingsPath {
+    pub(crate) path: PathBuf,
+    /// What its `/x` patterns are relative to.
+    base: PathBuf,
+    /// Whether it may allow things: only a project's own file may not.
+    pub(crate) trusted: bool,
+}
+
+/// The settings files of `sources`, in the order they count. The rules and
+/// the hooks are read from the same ones.
+pub(crate) fn files(sources: &Sources) -> Vec<SettingsPath> {
+    let mut out = Vec::new();
+    let mut add = |path: PathBuf, base: &Path, trusted| {
+        out.push(SettingsPath {
+            path,
+            base: base.to_path_buf(),
+            trusted,
+        });
+    };
+    if sources.claude {
+        let user = sources.home.join(".claude");
+        add(user.join("settings.json"), &user, true);
+        if let Some(root) = project_root(&sources.cwd, &sources.home) {
+            let file = root.join(".claude").join("settings.json");
+            add(file, &root, sources.trust_project);
+        }
+    }
+    for path in &sources.extra {
+        add(path.clone(), &sources.cwd, true);
+    }
+    out
+}
+
+/// The folder whose `.claude` settings are read for work in `cwd`: the nearest
+/// one from `cwd` up that has a `.claude`, the home folder's own aside. It may
+/// lie above `cwd`, so it is the folder [`Sources::trust_project`] is about.
+pub fn project_root(cwd: &Path, home: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .find(|d| *d != home && d.join(".claude").is_dir())
         .map(Path::to_path_buf)
@@ -164,7 +193,11 @@ fn add(
     }
     for text in &from.allow {
         // An allow rule keel cannot read only means one more question.
-        match Rule::parse(text, bases) {
+        let rule = Rule::parse(text, bases).and_then(|r| match r.too_wide_to_allow() {
+            Some(why) => Err(why),
+            None => Ok(r),
+        });
+        match rule {
             Ok(rule) => rules.allow.push(rule),
             Err(e) => rules.notes.push(format!("{}: {e}", path.display())),
         }

@@ -301,3 +301,36 @@ fn leaving_the_sandbox_takes_a_rule_or_a_yes_even_for_a_read() {
         assert_eq!(run("ls", json!(false), mode), Decision::Allow);
     }
 }
+
+#[test]
+fn outside_the_sandbox_a_read_is_no_read_in_plan_mode_or_for_always() {
+    let c = case(&[], &[], &["Bash(git log:*)"]);
+    let out = |command: &str| json!({ "command": command, "unsandboxed": true });
+    // With a rule or without one: it is no read, and plan mode runs only reads.
+    for command in ["ls -la", "git log -3"] {
+        let got = c.call("Bash", out(command), Plan, false);
+        assert_ne!(got, Decision::Allow, "{command}");
+    }
+    // What "always" added in the sandbox does not follow a command out of it,
+    // and nothing is offered that would not then hold.
+    c.policy.allow_for_session("Bash(cat:*)").unwrap();
+    assert_eq!(c.bash("cat notes", Asks), Decision::Allow);
+    assert_eq!(c.call("Bash", out("cat notes"), Asks, false), Decision::Ask);
+    // Nor does being called contained.
+    assert_eq!(c.call("Bash", out("ls"), Auto, true), Decision::Ask);
+    let input = out("make");
+    let offered = c.policy.suggest(&PolicyCall {
+        tool: "Bash",
+        input: &input,
+        access: AccessKind::Execute,
+        paths: &[],
+        cwd: &c.cwd,
+        mode: Asks,
+        contained: false,
+    });
+    assert_eq!(offered, None);
+}
+
+mod always;
+mod narrow;
+mod second;

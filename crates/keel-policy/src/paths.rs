@@ -64,6 +64,21 @@ impl PathPattern {
         if real != sources[0] {
             sources.push(real);
         }
+        Self::compile(sources)
+    }
+
+    /// `path` itself and everything under it, whatever characters it holds:
+    /// unlike [`PathPattern::new`], nothing in it is a wildcard.
+    pub(crate) fn literal(path: &Path) -> Result<Self, regex::Error> {
+        let mut sources = vec![to_regex(path, &[])];
+        let real = to_regex(&real_path(path), &[]);
+        if real != sources[0] {
+            sources.push(real);
+        }
+        Self::compile(sources)
+    }
+
+    fn compile(sources: Vec<String>) -> Result<Self, regex::Error> {
         // macOS finds a file under any capitals, so a rule must too.
         let flags = if cfg!(target_os = "macos") {
             "(?i)"
@@ -155,23 +170,9 @@ fn escape(text: &str, out: &mut String) {
 }
 
 /// `path` with every link followed, as far as it exists; the rest is kept.
+/// The same answer keel's trust check gets.
 pub fn real_path(path: &Path) -> PathBuf {
-    let mut missing = Vec::new();
-    let mut at = path;
-    loop {
-        if let Ok(real) = std::fs::canonicalize(at) {
-            let mut out = real;
-            out.extend(missing.iter().rev());
-            return out;
-        }
-        match (at.parent(), at.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name.to_os_string());
-                at = parent;
-            }
-            _ => return path.to_path_buf(),
-        }
-    }
+    keel_core::util::real(path)
 }
 
 #[cfg(test)]

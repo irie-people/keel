@@ -6,32 +6,63 @@
 //! rule allows, when it covers every command of a line; then the permission
 //! mode decides, with commands that only read counted as reads and commands
 //! held by the sandbox counted as safe to run in `acceptEdits` and `auto`.
+//!
+//! Two things sit beside that order. An allow rule the user added with
+//! "always" lasts for the session and is narrower than one they wrote. And a
+//! file tool that would change a file which grants power (settings, git's
+//! hooks) asks, whatever allows it, unless the mode bypasses permissions.
 #![forbid(unsafe_code)]
 
+mod closed;
+mod fit;
 mod hooks;
 mod paths;
+mod prefixes;
 mod rules;
+mod session;
 mod settings;
 pub mod shell;
+mod suggest;
 
-pub use hooks::load_hooks;
+pub use fit::{Fit, fit};
+pub use hooks::{hooks_disabled, load_hooks};
 pub use paths::{Bases, PathPattern, real_path};
 pub use rules::{Rule, RuleError};
-pub use settings::{RuleList, Rules, SettingsError, Sources, load};
+pub use settings::{RuleList, Rules, SettingsError, Sources, load, project_root};
 
 use keel_core::permission::{Decision, PermissionMode, PermissionPolicy, PolicyCall, decide_call};
 use keel_core::tool::{AccessKind, PathGuard};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use closed::grants;
+use session::session_covers;
 
 /// The rules and the mode, as one policy.
 pub struct RulePolicy {
     rules: Rules,
     home: PathBuf,
+    /// What a relative path in a session rule, or a closed file, starts from.
+    cwd: PathBuf,
+    /// The allow rules "always" added.
+    session: Mutex<Vec<Rule>>,
+    /// keel's own config folder.
+    config_dir: PathBuf,
+    /// Files the host named that no edit or command may change.
+    closing: Vec<PathBuf>,
 }
 
 impl RulePolicy {
     pub fn new(rules: Rules, home: PathBuf) -> Self {
-        Self { rules, home }
+        let cwd = std::env::current_dir().unwrap_or_else(|_| home.clone());
+        Self {
+            rules,
+            home,
+            cwd,
+            session: Mutex::new(Vec::new()),
+            config_dir: keel_core::util::keel_config_dir(),
+            closing: Vec::new(),
+        }
     }
 
     /// The patterns no command may read, as regular expressions for a sandbox.
@@ -40,10 +71,13 @@ impl RulePolicy {
         patterns.flat_map(|p| p.sources().iter().cloned()).collect()
     }
 
-    /// The patterns no command may change.
+    /// The patterns no command may change: what the deny rules name, and
+    /// always the files that grant power.
     pub fn unwritable(&self) -> Vec<String> {
         let patterns = self.rules.deny.iter().filter_map(Rule::edit_pattern);
-        patterns.flat_map(|p| p.sources().iter().cloned()).collect()
+        let mut out: Vec<String> = patterns.flat_map(|p| p.sources().iter().cloned()).collect();
+        out.extend(self.closed_sources());
+        out
     }
 
     /// Whether an edit of `path` runs unasked: it lies in the working
@@ -70,20 +104,6 @@ impl RulePolicy {
     }
 }
 
-/// Files that run by themselves later or decide what may: git's hooks and
-/// config, and the settings of keel and Claude Code. The sandbox keeps
-/// commands from them; an edit asks.
-fn grants(path: &Path) -> bool {
-    let names: Vec<String> = path
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
-        .collect();
-    names.iter().any(|n| n == ".claude" || n == ".keel")
-        || names
-            .windows(2)
-            .any(|w| w[0] == ".git" && (w[1] == "hooks" || w[1] == "config"))
-}
-
 fn refused(rule: &Rule) -> Decision {
     Decision::Deny {
         reason: format!(
@@ -94,8 +114,9 @@ fn refused(rule: &Rule) -> Decision {
     }
 }
 
-impl PermissionPolicy for RulePolicy {
-    fn evaluate(&self, call: &PolicyCall<'_>) -> Decision {
+impl RulePolicy {
+    /// What the rules say with `session` as the allow rules "always" added.
+    fn judge(&self, call: &PolicyCall<'_>, session: &[Rule]) -> Decision {
         let command = call.input.get("command").and_then(|c| c.as_str());
         let line = (call.tool == "Bash").then(|| shell::analyse(command.unwrap_or("")));
         let line = line.as_ref();
@@ -114,9 +135,22 @@ impl PermissionPolicy for RulePolicy {
         if self.rules.ask.iter().any(|r| r.touches(call, line)) {
             return Decision::Ask;
         }
+        if call.access == AccessKind::Write
+            && !matches!(
+                call.mode,
+                PermissionMode::BypassPermissions | PermissionMode::Plan
+            )
+            && call
+                .paths
+                .iter()
+                .any(|p| self.closed_to_writes(p, call.cwd))
+        {
+            return Decision::Ask;
+        }
 
         // Outside the sandbox nothing holds a command that only looked like a
-        // read, so there it takes the user's word: a rule or a yes.
+        // read, so there it takes the user's word: a rule or a yes. An
+        // "always" was answered for the sandbox, so it does not speak there.
         let held = !call
             .input
             .get("unsandboxed")
@@ -130,16 +164,23 @@ impl PermissionPolicy for RulePolicy {
         }
         let allow = &self.rules.allow;
         let allowed = match line {
-            // Each command needs a rule that allows it, or to be one that only reads.
+            // Each command needs a rule that allows it, or, in the sandbox, to
+            // be one that only reads.
             Some(line) => {
+                let session = if held {
+                    self.session_for(session, line, call.cwd)
+                } else {
+                    &[]
+                };
                 !line.opaque
                     && !line.parts.is_empty()
                     && line.parts.iter().all(|part| {
                         (held && shell::part_reads(part))
                             || allow.iter().any(|r| r.allows_part(part))
+                            || session.iter().any(|r| session::allows(r, part))
                     })
             }
-            None => allow.iter().any(|r| r.covers(call)),
+            None => allow.iter().any(|r| r.covers(call)) || session_covers(session, call),
         };
         if allowed {
             return Decision::Allow;
@@ -148,7 +189,7 @@ impl PermissionPolicy for RulePolicy {
             call.mode,
             PermissionMode::AcceptEdits | PermissionMode::Auto
         ) {
-            if call.contained {
+            if held && call.contained {
                 return Decision::Allow;
             }
             if access == AccessKind::Write {
@@ -157,6 +198,25 @@ impl PermissionPolicy for RulePolicy {
             }
         }
         decide_call(call.mode, access, call.paths, call.cwd)
+    }
+}
+
+impl PermissionPolicy for RulePolicy {
+    fn evaluate(&self, call: &PolicyCall<'_>) -> Decision {
+        self.judge(call, &self.session())
+    }
+
+    fn suggest(&self, call: &PolicyCall<'_>) -> Option<String> {
+        self.suggestion(call)
+    }
+
+    fn allow_for_session(&self, rule: &str) -> Result<(), String> {
+        self.add_for_session(rule)
+    }
+
+    /// Only a deny rule that names the tool and nothing more hides it.
+    fn hides(&self, tool: &str) -> bool {
+        self.rules.deny.iter().any(|r| r.whole_tool(tool))
     }
 }
 

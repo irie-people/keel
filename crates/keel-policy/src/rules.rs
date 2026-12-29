@@ -33,8 +33,11 @@ pub struct Rule {
     matcher: Matcher,
 }
 
-const READS: &[&str] = &["Read", "Grep", "Glob", "LS"];
-const EDITS: &[&str] = &["Edit", "Write", "MultiEdit", "ApplyPatch", "NotebookEdit"];
+/// How many folders a line's `cd`s are followed to before no more are added.
+const MAX_FOLDERS: usize = 16;
+
+pub(crate) const READS: &[&str] = &["Read", "Grep", "Glob", "LS"];
+pub(crate) const EDITS: &[&str] = &["Edit", "Write", "MultiEdit", "ApplyPatch", "NotebookEdit"];
 
 impl Rule {
     pub fn parse(text: &str, bases: &Bases) -> Result<Self, RuleError> {
@@ -95,16 +98,60 @@ impl Rule {
         }
     }
 
-    fn names(&self, tool: &str) -> bool {
+    pub(crate) fn names(&self, tool: &str) -> bool {
         // A Read rule covers every tool that reads files, an Edit rule every
         // tool that changes them, `mcp__server` every tool of that server.
         self.tool == tool
+            || (self.tool.contains('*') && glob(&self.tool, tool))
             || (self.tool == "Read" && READS.contains(&tool))
             || (self.tool == "Edit" && EDITS.contains(&tool))
             || (self.tool.starts_with("mcp__")
                 && tool
                     .strip_prefix(self.tool.trim_end_matches('*').trim_end_matches("__"))
                     .is_some_and(|rest| rest.starts_with("__")))
+    }
+
+    /// Whether the rule has nothing but a tool's name: it speaks about every call.
+    pub(crate) fn is_any(&self) -> bool {
+        matches!(self.matcher, Matcher::Any)
+    }
+
+    /// Whether the rule allows a command's longer forms too (`ls:*`).
+    pub(crate) fn is_prefix(&self) -> bool {
+        self.text.ends_with(":*)") || self.text.ends_with(" *)")
+    }
+
+    /// How many words a command rule names (`git stash list:*` names three).
+    pub(crate) fn named_words(&self) -> usize {
+        let spec = self.text.split_once('(').map_or("", |(_, spec)| spec);
+        let spec = spec.trim_end_matches([')', '*', ':', ' ']);
+        spec.split_whitespace().count()
+    }
+
+    /// Why the rule may not be used to allow, if so. A wildcard in a tool's
+    /// name may refuse or ask about anything, but allows only one server's
+    /// tools, as `mcp__server__*`.
+    pub(crate) fn too_wide_to_allow(&self) -> Option<RuleError> {
+        let one_server = self
+            .tool
+            .strip_prefix("mcp__")
+            .and_then(|t| t.strip_suffix("__*"))
+            .is_some_and(|server| !server.is_empty() && !server.contains('*'));
+        (self.tool.contains('*') && !one_server).then(|| RuleError {
+            rule: self.text.clone(),
+            why: "a rule that allows may use `*` in a tool's name only as `mcp__server__*`"
+                .to_string(),
+        })
+    }
+
+    /// Whether a command rule matches this command, writes or not.
+    pub(crate) fn matches_command(&self, part: &Part) -> bool {
+        matches!(&self.matcher, Matcher::Command(p) if p.matches(part))
+    }
+
+    /// Whether the rule speaks about every call of `tool`.
+    pub(crate) fn whole_tool(&self, tool: &str) -> bool {
+        self.is_any() && self.names(tool)
     }
 
     /// Whether the rule speaks about any part of this call. `line` is the
@@ -114,7 +161,13 @@ impl Rule {
             && match &self.matcher {
                 Matcher::Any => true,
                 Matcher::Command(p) => {
-                    line.is_some_and(|line| line.parts.iter().any(|part| p.matches(part)))
+                    line.is_some_and(|line| {
+                        // In a line that cannot be read, wherever it may stand.
+                        line.parts
+                            .iter()
+                            .chain(&line.found)
+                            .any(|part| p.matches(part))
+                    })
                 }
                 Matcher::Path(p) => call.paths.iter().any(|path| p.matches(path)),
                 Matcher::Domain(domain) => on_domain(call, domain),
@@ -143,6 +196,12 @@ impl Rule {
                 _ => false,
             }
     }
+}
+
+/// Whether `pattern`, where `*` stands for anything, is `name`.
+fn glob(pattern: &str, name: &str) -> bool {
+    let body = pattern.split('*').map(regex::escape).collect::<Vec<_>>();
+    Regex::new(&format!("^{}$", body.join(".*"))).is_ok_and(|r| r.is_match(name))
 }
 
 fn on_domain(call: &PolicyCall<'_>, domain: &str) -> bool {
@@ -186,7 +245,9 @@ impl CommandPattern {
 /// follows a `=` in one, that looks like a path or names a file that exists.
 pub fn named_paths(line: &Line, cwd: &Path, home: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let mut here = cwd.to_path_buf();
+    // A `cd` may fail, be undone or happen in a group: a later word is read
+    // against every folder the line could be in.
+    let mut folders = vec![cwd.to_path_buf()];
     for part in &line.parts {
         for word in &part.all_words {
             let value = word.split_once('=').map(|(_, v)| v);
@@ -194,23 +255,32 @@ pub fn named_paths(line: &Line, cwd: &Path, home: &Path) -> Vec<PathBuf> {
                 if text.is_empty() || (text.starts_with('-') && !text.contains('/')) {
                     continue;
                 }
-                let path = resolve(&here, home, text);
-                if text.contains('/') || text.starts_with(['.', '~', '$']) || path.exists() {
-                    out.push(path);
+                for here in &folders {
+                    let path = resolve(here, home, text);
+                    if text.contains('/') || text.starts_with(['.', '~', '$']) || path.exists() {
+                        out.push(path);
+                    }
                 }
             }
         }
-        // `cd there && cat file`: later words are relative to there.
-        if part.words.first().is_some_and(|w| w == "cd")
-            && let Some(to) = part.words.get(1)
-        {
-            here = resolve(&here, home, to);
+        // `cd there && cat file`: later words may be relative to there.
+        // Any word after it may be the folder: `cd -P -- there`.
+        if part.words.first().is_some_and(|w| w == "cd") {
+            for to in part.words[1..]
+                .iter()
+                .filter(|w| !matches!(w.as_str(), "--" | "-L" | "-P" | "-e" | "-@"))
+            {
+                if folders.len() <= MAX_FOLDERS {
+                    let more: Vec<PathBuf> = folders.iter().map(|h| resolve(h, home, to)).collect();
+                    folders.extend(more);
+                }
+            }
         }
     }
     out
 }
 
-fn resolve(here: &Path, home: &Path, text: &str) -> PathBuf {
+pub(crate) fn resolve(here: &Path, home: &Path, text: &str) -> PathBuf {
     for mark in ["~", "$HOME", "${HOME}"] {
         match text.strip_prefix(mark) {
             Some("") => return home.to_path_buf(),
