@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-/// Claude Code's permission modes, with its names on the wire and the flag.
+/// The permission modes, with Claude Code's names on the wire and the flag.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PermissionMode {
@@ -20,6 +20,10 @@ pub enum PermissionMode {
     Default,
     /// Reads and file edits run; commands ask.
     AcceptEdits,
+    /// Work without stopping: what stays in the project and the sandbox runs,
+    /// what would leave them asks. No model judges a call; where there is no
+    /// sandbox, commands ask.
+    Auto,
     /// Reads run; everything else is refused, for planning without acting.
     Plan,
     /// Everything runs.
@@ -39,6 +43,7 @@ impl PermissionMode {
         match key.as_str() {
             "default" => Some(Self::Default),
             "acceptedits" => Some(Self::AcceptEdits),
+            "auto" => Some(Self::Auto),
             "plan" => Some(Self::Plan),
             "bypasspermissions" | "bypass" => Some(Self::BypassPermissions),
             _ => None,
@@ -49,6 +54,7 @@ impl PermissionMode {
         match self {
             Self::Default => "default",
             Self::AcceptEdits => "acceptEdits",
+            Self::Auto => "auto",
             Self::Plan => "plan",
             Self::BypassPermissions => "bypassPermissions",
         }
@@ -63,7 +69,7 @@ impl fmt::Display for PermissionMode {
 
 /// Why a string is not a permission mode.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("unknown permission mode {0:?} (default, acceptEdits, plan, bypassPermissions)")]
+#[error("unknown permission mode {0:?} (auto, default, acceptEdits, plan, bypassPermissions)")]
 pub struct UnknownMode(pub String);
 
 impl FromStr for PermissionMode {
@@ -127,15 +133,15 @@ pub fn decide(mode: PermissionMode, access: AccessKind) -> Decision {
         (PermissionMode::BypassPermissions, _) => Decision::Allow,
         (_, AccessKind::Read) => Decision::Allow,
         (PermissionMode::Default, _) => Decision::Ask,
-        (PermissionMode::AcceptEdits, AccessKind::Write) => Decision::Allow,
-        (PermissionMode::AcceptEdits, AccessKind::Execute) => Decision::Ask,
+        (PermissionMode::AcceptEdits | PermissionMode::Auto, AccessKind::Write) => Decision::Allow,
+        (PermissionMode::AcceptEdits | PermissionMode::Auto, AccessKind::Execute) => Decision::Ask,
         (PermissionMode::Plan, _) => Decision::Deny {
             reason: "plan mode: only reads run; describe the change instead".to_string(),
         },
     }
 }
 
-/// [`decide`] with the call's files in view: in `acceptEdits` a write to a
+/// [`decide`] with the call's files in view: in `acceptEdits` and `auto` a write to a
 /// file outside `cwd` asks, though writes inside run unasked. `paths` are
 /// absolute and lexically clean (see [`crate::util::absolute`]), so `..`
 /// cannot slip out.
@@ -147,7 +153,7 @@ pub fn decide_call(
 ) -> Decision {
     let decision = decide(mode, access);
     if decision == Decision::Allow
-        && mode == PermissionMode::AcceptEdits
+        && matches!(mode, PermissionMode::AcceptEdits | PermissionMode::Auto)
         && access == AccessKind::Write
         && paths.iter().any(|p| !p.starts_with(cwd))
     {
@@ -261,6 +267,8 @@ mod tests {
             Some(PermissionMode::BypassPermissions)
         );
         assert_eq!("plan".parse(), Ok(PermissionMode::Plan));
+        assert_eq!(PermissionMode::parse("Auto"), Some(PermissionMode::Auto));
+        assert_eq!(PermissionMode::Auto.to_string(), "auto");
         assert!(PermissionMode::parse("yolo").is_none());
         assert_eq!(PermissionMode::AcceptEdits.to_string(), "acceptEdits");
         let json = serde_json::to_string(&PermissionMode::BypassPermissions).unwrap();

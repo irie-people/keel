@@ -5,7 +5,7 @@
 //! order: a deny rule refuses, whatever the mode; an ask rule asks; an allow
 //! rule allows, when it covers every command of a line; then the permission
 //! mode decides, with commands that only read counted as reads and commands
-//! held by the sandbox counted as safe to run in `acceptEdits`.
+//! held by the sandbox counted as safe to run in `acceptEdits` and `auto`.
 #![forbid(unsafe_code)]
 
 mod hooks;
@@ -46,12 +46,42 @@ impl RulePolicy {
         patterns.flat_map(|p| p.sources().iter().cloned()).collect()
     }
 
+    /// Whether an edit of `path` runs unasked: it lies in the working
+    /// directory once links are followed (a command may have made one that
+    /// leads out), or in a temp folder in `auto`, and it is no file that runs
+    /// or grants something later.
+    fn may_edit(&self, path: &Path, call: &PolicyCall<'_>) -> bool {
+        let path = real_path(path);
+        let cwd = real_path(call.cwd);
+        // Working in the home folder, or above it, opens none of it.
+        let in_project = path.starts_with(&cwd) && !real_path(&self.home).starts_with(&cwd);
+        let in_temp = call.mode == PermissionMode::Auto
+            && [std::env::temp_dir(), PathBuf::from("/tmp")]
+                .iter()
+                .any(|t| path.starts_with(real_path(t)));
+        (in_project || in_temp) && !grants(&path)
+    }
+
     fn closed(&self, path: &Path) -> Option<&Rule> {
         self.rules
             .deny
             .iter()
             .find(|r| r.read_pattern().is_some_and(|p| p.matches(path)))
     }
+}
+
+/// Files that run by themselves later or decide what may: git's hooks and
+/// config, and the settings of keel and Claude Code. The sandbox keeps
+/// commands from them; an edit asks.
+fn grants(path: &Path) -> bool {
+    let names: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    names.iter().any(|n| n == ".claude" || n == ".keel")
+        || names
+            .windows(2)
+            .any(|w| w[0] == ".git" && (w[1] == "hooks" || w[1] == "config"))
 }
 
 fn refused(rule: &Rule) -> Decision {
@@ -104,8 +134,20 @@ impl PermissionPolicy for RulePolicy {
             }
             None => allow.iter().any(|r| r.covers(call)),
         };
-        if allowed || (call.contained && call.mode == PermissionMode::AcceptEdits) {
+        if allowed {
             return Decision::Allow;
+        }
+        if matches!(
+            call.mode,
+            PermissionMode::AcceptEdits | PermissionMode::Auto
+        ) {
+            if call.contained {
+                return Decision::Allow;
+            }
+            if access == AccessKind::Write {
+                let runs = call.paths.iter().all(|p| self.may_edit(p, call));
+                return if runs { Decision::Allow } else { Decision::Ask };
+            }
         }
         decide_call(call.mode, access, call.paths, call.cwd)
     }

@@ -1,5 +1,5 @@
 use super::*;
-use PermissionMode::{AcceptEdits, BypassPermissions, Default as Asks, Plan};
+use PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default as Asks, Plan};
 use serde_json::{Value, json};
 
 struct Case {
@@ -65,7 +65,7 @@ fn denied(d: &Decision) -> bool {
 #[test]
 fn a_deny_holds_in_every_mode_and_for_every_tool_that_reads() {
     let c = case(&["Read(~/closed/**)"], &[], &["Read", "Bash(cat:*)"]);
-    for mode in [Asks, AcceptEdits, Plan, BypassPermissions] {
+    for mode in [Asks, AcceptEdits, Auto, Plan, BypassPermissions] {
         for (tool, key) in [
             ("Read", "file_path"),
             ("Grep", "path"),
@@ -159,11 +159,13 @@ fn an_ask_rule_asks_even_when_everything_else_would_run() {
 }
 
 #[test]
-fn the_sandbox_saves_the_question_only_in_accept_edits() {
+fn the_sandbox_saves_the_question_in_accept_edits_and_auto() {
     let c = case(&[], &[], &[]);
     let run = |mode, contained| c.call("Bash", json!({"command": "make"}), mode, contained);
     assert_eq!(run(AcceptEdits, true), Decision::Allow);
     assert_eq!(run(AcceptEdits, false), Decision::Ask);
+    assert_eq!(run(Auto, true), Decision::Allow);
+    assert_eq!(run(Auto, false), Decision::Ask);
     assert_eq!(run(Asks, true), Decision::Ask);
     assert!(denied(&run(Plan, true)));
 }
@@ -235,4 +237,49 @@ fn settings_files_are_read_and_a_projects_allows_wait_for_trust() {
     assert!(matches!(load(&sources), Err(SettingsError::Rule { .. })));
     std::fs::write(&extra, "{").unwrap();
     assert!(matches!(load(&sources), Err(SettingsError::Parse { .. })));
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_edits_the_project_and_asks_at_its_edges() {
+    // Not under a temp folder: auto may write there.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/policy-test");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = tempfile::tempdir_in(&base).unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let cwd = home.join("project");
+    std::fs::create_dir_all(cwd.join(".git/hooks")).unwrap();
+    std::os::unix::fs::symlink(&home, cwd.join("way-out")).unwrap();
+    std::os::unix::fs::symlink(cwd.join(".git/hooks"), cwd.join("h")).unwrap();
+    let mut c = Case {
+        policy: RulePolicy::new(Rules::default(), home.clone()),
+        cwd: cwd.clone(),
+    };
+    let edit =
+        |c: &Case, path: &str, mode| c.call("Write", json!({ "file_path": path }), mode, false);
+    for path in ["src/new/deep.rs", ".gitignore", ".github/x.yml"] {
+        assert_eq!(edit(&c, path, Auto), Decision::Allow, "{path}");
+    }
+    let temp = std::env::temp_dir().join("keel-note.txt");
+    assert_eq!(edit(&c, &temp.to_string_lossy(), Auto), Decision::Allow);
+    assert_eq!(
+        edit(&c, &temp.to_string_lossy(), AcceptEdits),
+        Decision::Ask
+    );
+    for path in [
+        "../notes.md",
+        "way-out/.zshrc",
+        "h/pre-commit",
+        ".git/hooks/pre-commit",
+        ".git/config",
+        ".claude/settings.json",
+        ".Keel/config.toml",
+    ] {
+        for mode in [Auto, AcceptEdits] {
+            assert_eq!(edit(&c, path, mode), Decision::Ask, "{path} {mode}");
+        }
+    }
+    // The home folder is no project.
+    c.cwd = home;
+    assert_eq!(edit(&c, ".zshrc", Auto), Decision::Ask);
 }

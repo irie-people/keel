@@ -13,7 +13,7 @@ const HELP: &str = "\
 /help             this list
 /compact [note]   summarise the conversation so far; the note says what to keep
 /status           the model, the mode, the context and the cost so far
-/mode MODE        default, acceptEdits, plan or bypassPermissions
+/mode MODE        auto, default, acceptEdits, plan or bypassPermissions
 /exit             leave (Ctrl-D, or Ctrl-C twice, does too)
 A line ending in \\ continues on the next; a paste keeps its lines.";
 
@@ -125,8 +125,9 @@ async fn slash(
         }
         "mode" => match PermissionMode::parse(rest) {
             Some(mode) => session.set_mode(mode),
-            None => console
-                .writeln(&console.red("modes: default, acceptEdits, plan, bypassPermissions")),
+            None => console.writeln(
+                &console.red("modes: auto, default, acceptEdits, plan, bypassPermissions"),
+            ),
         },
         "compact" => {
             let instructions = if rest.is_empty() {

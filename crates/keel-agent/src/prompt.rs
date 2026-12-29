@@ -77,10 +77,13 @@ pub fn environment_block(
     };
     let mode_note = match mode {
         PermissionMode::Default => "reads run; edits and commands ask the user first",
+        PermissionMode::Auto if sandboxed => {
+            "work without stopping: edits in the working directory and sandboxed commands run; only what must leave them asks the user, so look first for a way that need not"
+        }
         PermissionMode::AcceptEdits if sandboxed => {
             "reads, edits inside the working directory and sandboxed commands run; the rest asks the user first"
         }
-        PermissionMode::AcceptEdits => {
+        PermissionMode::AcceptEdits | PermissionMode::Auto => {
             "reads and edits inside the working directory run; commands ask the user first"
         }
         PermissionMode::Plan => {

@@ -60,10 +60,18 @@ settings are not read yet.
 
 On macOS, commands run under Seatbelt: they write to the working directory, temp
 folders and build caches, cannot read what a rule closes, and reach no network
-but this machine's own ports. So in `acceptEdits` they run without asking. A
-command that needs more asks for `unsandboxed`, and the user answers.
-`--no-sandbox` turns it off; so does a system without one, and each command then
-needs a yes or a rule.
+but this machine's own ports. A command that needs more asks for `unsandboxed`,
+and the user answers. `--no-sandbox` turns it off; so does a system without one,
+and each command then needs a yes or a rule.
+
+The default mode is `auto`: reads, edits in the project and sandboxed commands
+run without asking, and only what would leave them asks. It is a boundary, not a
+judgement: no model decides whether a call is safe. Edits of git hooks, git's
+config and the settings of keel or Claude Code ask too, and a link that leads out
+of the project is followed before deciding. The other modes are `default` (asks
+for each edit and command), `acceptEdits`, `plan` (reads only) and
+`bypassPermissions`; `permission_mode` in the config or `--permission-mode`
+chooses.
 
 A project's `.keel/config.toml` came with the code, so it can only tighten:
 providers, allow rules, the mode and the model wait until its folder is in
@@ -92,7 +100,7 @@ paste while its prompt waits, which is how Irie knows it may paste a task:
 [profiles.keel]
 harness = "generic"
 command = "keel"
-args = ["--model", "ollama/qwen4:35b-a3b-ud-q4_K_XL", "--permission-mode", "acceptEdits"]
+args = ["--model", "ollama/qwen4:35b-a3b-ud-q4_K_XL", "--permission-mode", "auto"]
 ```
 
 ## Building

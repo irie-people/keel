@@ -265,9 +265,9 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
 
     let mode = match &cli.permission_mode {
         Some(s) => PermissionMode::parse(s).ok_or_else(|| {
-            anyhow!("unknown permission mode {s:?} (default, acceptEdits, plan, bypassPermissions)")
+            anyhow!("unknown permission mode {s:?} (auto, default, acceptEdits, plan, bypassPermissions)")
         })?,
-        None => config.permission_mode.unwrap_or_default(),
+        None => config.permission_mode.unwrap_or(PermissionMode::Auto),
     };
     let effort = match &cli.effort {
         Some(s) => Some(
@@ -294,6 +294,9 @@ pub async fn prepare(cli: &Cli, console: Console) -> anyhow::Result<Prepared> {
     // then the environment. The first two are byte-stable and cached.
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
     let (policy, sandbox, notes) = rules_and_sandbox(cli, &config, &cwd, &home).await?;
+    if sandbox.is_none() && mode == PermissionMode::Auto {
+        console.write_err("keel: no sandbox here, so auto mode asks before each command\n");
+    }
     for note in notes {
         console.write_err(&format!("keel: {note}\n"));
     }

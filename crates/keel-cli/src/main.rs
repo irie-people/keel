@@ -34,7 +34,9 @@ pub struct Cli {
     #[arg(short, long, env = "KEEL_MODEL", value_name = "SPEC")]
     pub model: Option<String>,
 
-    /// default, acceptEdits, plan or bypassPermissions.
+    /// auto (work without stopping, ask only to leave the project or the
+    /// sandbox), default, acceptEdits, plan or bypassPermissions. Default: the
+    /// config's, else auto.
     #[arg(long = "permission-mode", value_name = "MODE")]
     pub permission_mode: Option<String>,
 
