@@ -475,6 +475,7 @@ fn provider(base: &str, num_ctx: impl Into<Option<u32>>) -> OllamaProvider {
             base_url: Some(base.to_string()),
             num_ctx: num_ctx.into(),
             think: None,
+            at_once: None,
         },
     )
     .unwrap()
@@ -726,6 +727,7 @@ fn wrong_config_kind_is_rejected() {
     let cfg = ProviderConfig::OpenAiCompat {
         base_url: "http://example.com".into(),
         api_key_env: None,
+        at_once: None,
     };
     assert!(matches!(
         OllamaProvider::new("x", &cfg),

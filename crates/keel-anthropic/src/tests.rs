@@ -168,6 +168,7 @@ fn new_rejects_another_kind() {
         base_url: None,
         num_ctx: None,
         think: None,
+        at_once: None,
     };
     assert!(matches!(
         AnthropicProvider::new("anthropic", &cfg),

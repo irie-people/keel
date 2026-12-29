@@ -263,11 +263,21 @@ pub enum ProviderConfig {
         /// Ask the model to think (`think: true`); unset leaves the model's default.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         think: Option<bool>,
+        /// How many requests this server answers at once. keel puts every
+        /// process on this machine in a line of that many places and lets them
+        /// take turns; `0` has no line at all. Unset leaves the provider's own
+        /// default, which for Ollama is four.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_once: Option<usize>,
     },
     OpenAiCompat {
         base_url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         api_key_env: Option<String>,
+        /// As [`ProviderConfig::Ollama`]'s `at_once`, for a server that serves
+        /// only so many at once. Unset means no line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_once: Option<usize>,
     },
 }
 

@@ -498,6 +498,7 @@ impl OpenAiProvider {
         let ProviderConfig::OpenAiCompat {
             base_url,
             api_key_env,
+            ..
         } = cfg
         else {
             return Err(ProviderError::InvalidRequest(format!(

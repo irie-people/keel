@@ -549,6 +549,7 @@ impl OllamaProvider {
             base_url,
             num_ctx,
             think,
+            ..
         } = cfg
         else {
             return Err(ProviderError::InvalidRequest(format!(

@@ -18,6 +18,7 @@ fn provider(base: &str) -> OpenAiProvider {
         &ProviderConfig::OpenAiCompat {
             base_url: base.to_string(),
             api_key_env: Some("KEEL_TEST_KEY_THAT_IS_NOT_SET".into()),
+            at_once: None,
         },
     )
     .unwrap()
