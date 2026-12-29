@@ -14,6 +14,9 @@ is also the engine that [Irie](https://github.com/irie-people/irie) is moving
 to. How far it covers what we use in Claude Code is in
 [docs/PARITY.md](docs/PARITY.md).
 
+How to use it, a page for each thing it does, is in
+[docs/guide](docs/guide/README.md).
+
 The plan, the crate map and the rules are in [docs/HANDOFF.md](docs/HANDOFF.md).
 The rules every contributor and agent follows are in [AGENTS.md](AGENTS.md).
 The audit of 2026-12-13, what it found and changed, is in
