@@ -14,7 +14,7 @@ use keel_core::tool::{InMemoryFileTracker, ToolRegistry};
 use keel_core::{Event, KeelConfig, ProviderConfig, async_trait, util};
 use keel_exec::{ExecOptions, Sandbox};
 use keel_ext::ExtOptions;
-use keel_openai::{OllamaProvider, OpenAiProvider};
+use keel_openai::{OllamaProvider, OpenAiProvider, TextCalls};
 use keel_policy::{RuleList, RulePolicy, Sources};
 use keel_store::FileStore;
 use keel_tui::{Console, Renderer, TerminalApprover};
@@ -102,11 +102,11 @@ pub fn providers(config: &KeelConfig) -> anyhow::Result<Providers> {
                     OllamaProvider::new(name, cfg).with_context(|| format!("provider {name}"))?,
                 );
                 ollamas.insert(name.clone(), Arc::clone(&p));
-                p
+                Arc::new(TextCalls::new(p))
             }
-            ProviderConfig::OpenAiCompat { .. } => Arc::new(
+            ProviderConfig::OpenAiCompat { .. } => Arc::new(TextCalls::new(Arc::new(
                 OpenAiProvider::new(name, cfg).with_context(|| format!("provider {name}"))?,
-            ),
+            ))),
         };
         registry.register(provider);
     }

@@ -7,7 +7,10 @@
 //! - [`OpenAiProvider`] speaks the OpenAI-compatible `chat/completions` API
 //!   (server-sent events), for hosted and self-hosted servers that offer it.
 //!
-//! Both turn keel's provider-neutral conversation into their wire format and
+//! - [`TextCalls`] wraps either, and turns a reply that is only a tool call
+//!   written as text into the call.
+//!
+//! Both providers turn keel's provider-neutral conversation into their wire format and
 //! stream back [`keel_core::StreamEvent`]s that end in one `Completed`.
 #![forbid(unsafe_code)]
 
@@ -15,10 +18,12 @@ pub mod ollama;
 mod openai;
 #[cfg(test)]
 mod testutil;
+pub mod textcalls;
 mod wire;
 
 pub use ollama::OllamaProvider;
 pub use openai::OpenAiProvider;
+pub use textcalls::TextCalls;
 pub use wire::RetryPolicy;
 
 /// Install rustls's default crypto provider (aws-lc-rs) for the process.

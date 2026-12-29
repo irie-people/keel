@@ -93,6 +93,9 @@ deny = ["Read(~/private/**)"]
 writable = ["~/scratch"]
 ```
 
+Some local models write a tool call out as text. When a reply is nothing but
+calls to tools keel offered, keel makes the calls, under the same rules.
+
 Under Irie, a `generic` profile runs it; keel asks the terminal for bracketed
 paste while its prompt waits, which is how Irie knows it may paste a task:
 

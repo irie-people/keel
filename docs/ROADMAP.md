@@ -63,11 +63,11 @@ on the same model.
 Crush's tracker shows where harnesses fail on local models, so these come before
 round 5. Its code and prompts stay out (FSL); these are ideas.
 
-1. **A tool call written as text** (Crush issue 2073, still open): some local
-   models answer with the call's JSON in place of a call. Recognise a reply that
-   is nothing but a call to a tool that exists, with a valid input, and run it
-   through the same gate as any other; else ask once for a real call. keel does
-   neither yet.
+1. **A tool call written as text** (built 2026-12-29; Crush issue 2073). Some
+   local models answer with the call's JSON or tags in place of a call. A reply
+   that is nothing but calls to tools on offer becomes those calls and goes
+   through the same gate as any other; prose around one leaves it text, so a
+   quoted file never runs. `TextCalls` in keel-openai wraps any provider.
 2. **Never past the window** (issue 824: prompts that overflow, fail and loop).
    Two compactions a turn is the cap today; prove it with a small window.
 3. **Discovery.** Ollama's models, their abilities and loaded context are found

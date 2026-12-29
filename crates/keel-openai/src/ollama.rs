@@ -210,6 +210,7 @@ fn push_messages(m: &Message, names: &BTreeMap<&str, &str>, out: &mut Vec<Value>
 /// across resumed ones (a per-response counter would collide on replay).
 #[derive(Debug)]
 pub struct IdGen {
+    prefix: &'static str,
     seed: u64,
     next: AtomicU64,
 }
@@ -227,15 +228,22 @@ impl IdGen {
     /// A generator with a chosen seed.
     pub fn with_seed(seed: u64) -> Self {
         Self {
+            prefix: "ollama",
             seed,
             next: AtomicU64::new(0),
         }
     }
 
-    /// The next id: `ollama_<seed hex>_<n>`.
+    /// Begin ids with `prefix` instead of `ollama`.
+    pub fn with_prefix(mut self, prefix: &'static str) -> Self {
+        self.prefix = prefix;
+        self
+    }
+
+    /// The next id: `<prefix>_<seed hex>_<n>`.
     pub fn next_id(&self) -> String {
         let n = self.next.fetch_add(1, Ordering::Relaxed);
-        format!("ollama_{:x}_{n}", self.seed)
+        format!("{}_{:x}_{n}", self.prefix, self.seed)
     }
 }
 
