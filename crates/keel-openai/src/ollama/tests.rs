@@ -457,12 +457,12 @@ fn stream_ending_before_done_is_an_error() {
 
 // ---- against a fake server ----
 
-fn provider(base: &str, num_ctx: u32) -> OllamaProvider {
+fn provider(base: &str, num_ctx: impl Into<Option<u32>>) -> OllamaProvider {
     OllamaProvider::new(
         "ollama",
         &ProviderConfig::Ollama {
             base_url: Some(base.to_string()),
-            num_ctx: Some(num_ctx),
+            num_ctx: num_ctx.into(),
             think: None,
         },
     )
@@ -536,6 +536,41 @@ async fn stream_sends_discovered_think_and_context() {
     assert_eq!(body["think"], true);
     assert_eq!(body["options"]["num_ctx"], 8192);
     assert_eq!(body["model"], "q");
+}
+
+#[tokio::test]
+async fn a_loaded_model_keeps_the_context_it_was_loaded_with() {
+    for (ps, want) in [
+        (
+            r#"{"models":[{"name":"q:latest","context_length":131072}]}"#,
+            131_072,
+        ),
+        (
+            r#"{"models":[{"name":"other","context_length":131072}]}"#,
+            65_536,
+        ),
+        (r#"{"models":[{"name":"q","context_length":4096}]}"#, 65_536),
+        (r#"{"models":[{"name":"q"}]}"#, 65_536),
+    ] {
+        let (fake, base) = serve().await;
+        fake.script("/api/show", vec![Reply::ok(SHOW)]);
+        fake.script("/api/ps", vec![Reply::ok(ps)]);
+        fake.script("/api/chat", vec![Reply::ok(REPLY)]);
+        let p = provider(&base, None);
+        collect(&p, "q").await.unwrap();
+        let body = &fake.bodies("/api/chat")[0];
+        assert_eq!(body["options"]["num_ctx"], want, "{ps}");
+        assert_eq!(
+            p.model_info("q").unwrap().context_window,
+            u64::from(want as u32)
+        );
+    }
+    // What the config says wins, and nothing is asked.
+    let (fake, base) = serve().await;
+    fake.script("/api/show", vec![Reply::ok(SHOW)]);
+    fake.script("/api/chat", vec![Reply::ok(REPLY)]);
+    collect(&provider(&base, 8192), "q").await.unwrap();
+    assert!(fake.bodies("/api/ps").is_empty());
 }
 
 #[tokio::test]

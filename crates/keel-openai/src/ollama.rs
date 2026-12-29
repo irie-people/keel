@@ -23,6 +23,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// The context length asked of Ollama when the config names none.
 const DEFAULT_NUM_CTX: u32 = 65_536;
+/// A model loaded with less context than this is loaded again with more: an
+/// agent does not get far in it.
+const MIN_SHARED_CTX: u32 = 16_384;
 /// Largest reply keel asks for from a local model unless discovery says more.
 const DEFAULT_MAX_OUTPUT: u32 = 32_000;
 
@@ -519,7 +522,7 @@ fn resolve_base_url(configured: Option<&str>, env: Option<&str>) -> String {
 pub struct OllamaProvider {
     name: String,
     base: String,
-    num_ctx: u32,
+    num_ctx: Option<u32>,
     think: Option<bool>,
     client: reqwest::Client,
     retry: RetryPolicy,
@@ -530,7 +533,7 @@ pub struct OllamaProvider {
 impl OllamaProvider {
     /// A provider registered as `name`, from `ProviderConfig::Ollama`. The base
     /// URL defaults to `OLLAMA_HOST`, else `http://127.0.0.1:11434`; `num_ctx`
-    /// to 65,536. Makes no network call.
+    /// to what the model is loaded with, else 65,536. Makes no network call.
     pub fn new(name: &str, cfg: &ProviderConfig) -> Result<Self, ProviderError> {
         let ProviderConfig::Ollama {
             base_url,
@@ -546,7 +549,7 @@ impl OllamaProvider {
         Ok(Self {
             name: name.to_string(),
             base: resolve_base_url(base_url.as_deref(), env.as_deref()),
-            num_ctx: num_ctx.unwrap_or(DEFAULT_NUM_CTX),
+            num_ctx: *num_ctx,
             think: *think,
             client: build_client()?,
             retry: RetryPolicy::default(),
@@ -566,7 +569,7 @@ impl OllamaProvider {
             id: model.to_string(),
             provider: self.name.clone(),
             display_name: model.to_string(),
-            context_window: u64::from(self.num_ctx),
+            context_window: u64::from(self.num_ctx.unwrap_or(DEFAULT_NUM_CTX)),
             max_output_tokens: DEFAULT_MAX_OUTPUT,
             supports_tools: true,
             supports_images: false,
@@ -610,6 +613,48 @@ impl OllamaProvider {
         }
     }
 
+    /// The models in memory and the context each was loaded with (`GET /api/ps`).
+    pub async fn loaded(&self) -> Result<Vec<(String, Option<u64>)>, ProviderError> {
+        let url = format!("{}/api/ps", self.base);
+        let resp = send_with_retry(
+            self.retry,
+            &CancellationToken::new(),
+            || self.client.get(&url),
+            |s, _, body| self.status_error("", s, body),
+            |e| self.send_error(e),
+        )
+        .await?;
+        let v: Value = resp.json().await.map_err(|e| {
+            ProviderError::Other(format!("Ollama's /api/ps reply is not JSON: {e}"))
+        })?;
+        let models = v.get("models").and_then(Value::as_array);
+        Ok(models
+            .into_iter()
+            .flatten()
+            .filter_map(|m| {
+                let name = m.get("name").and_then(Value::as_str)?;
+                let context = m.get("context_length").and_then(Value::as_u64);
+                Some((name.to_string(), context))
+            })
+            .collect())
+    }
+
+    /// The context to ask for: the config's, else the one the model is loaded
+    /// with. Asking a shared server for another makes it load the model again,
+    /// which stops whoever else is using it and may need twice the memory.
+    async fn context_for(&self, model: &str) -> u32 {
+        if let Some(n) = self.num_ctx {
+            return n;
+        }
+        let loaded = self.loaded().await.unwrap_or_default();
+        loaded
+            .iter()
+            .find(|(name, _)| name == model || name.strip_suffix(":latest") == Some(model))
+            .and_then(|(_, context)| u32::try_from((*context)?).ok())
+            .filter(|n| *n >= MIN_SHARED_CTX)
+            .unwrap_or(DEFAULT_NUM_CTX)
+    }
+
     /// Ask Ollama about `model` (`POST /api/show`): its capabilities (tools,
     /// thinking, vision) and context length. The answer is cached per model;
     /// the context window is the smaller of the configured `num_ctx` and the
@@ -638,7 +683,7 @@ impl OllamaProvider {
         let v: Value = resp.json().await.map_err(|e| {
             ProviderError::Other(format!("Ollama's /api/show reply is not JSON: {e}"))
         })?;
-        let info = self.info_from_show(model, &v);
+        let info = self.info_from_show(model, &v, self.context_for(model).await);
         self.models
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -646,8 +691,9 @@ impl OllamaProvider {
         Ok(info)
     }
 
-    fn info_from_show(&self, model: &str, v: &Value) -> ModelInfo {
+    fn info_from_show(&self, model: &str, v: &Value, num_ctx: u32) -> ModelInfo {
         let mut info = self.default_info(model);
+        info.context_window = u64::from(num_ctx);
         if let Some(caps) = v.get("capabilities").and_then(Value::as_array) {
             let has = |c: &str| caps.iter().any(|x| x.as_str() == Some(c));
             info.supports_tools = has("tools");
@@ -665,7 +711,7 @@ impl OllamaProvider {
                 })
                 .and_then(Value::as_u64);
             if let Some(len) = len {
-                info.context_window = len.min(u64::from(self.num_ctx));
+                info.context_window = len.min(u64::from(num_ctx));
             }
         }
         info
@@ -722,9 +768,7 @@ impl Provider for OllamaProvider {
             }
         };
         let opts = Options {
-            num_ctx: u32::try_from(info.context_window)
-                .unwrap_or(u32::MAX)
-                .min(self.num_ctx),
+            num_ctx: u32::try_from(info.context_window).unwrap_or(DEFAULT_NUM_CTX),
             think: resolve_think(self.think, info.supports_thinking, request.thinking),
         };
         let body = build_body(&request, &opts, &BTreeMap::new());
