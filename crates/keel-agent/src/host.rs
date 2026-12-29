@@ -16,6 +16,7 @@ use crate::session::{AgentDeps, AgentError, AgentSession, ModeSwitch, SessionOpt
 use futures::future::BoxFuture;
 use keel_core::event::{Event, EventKind, InputOrigin};
 use keel_core::ext::{Catalog, CommandInfo, EmptyCatalog, ExtError};
+use keel_core::hooks::EndReason;
 use keel_core::host::{HostError, HostStatus, SessionHost, TurnReport, UserInput};
 use keel_core::ids::{Seq, SessionId};
 use keel_core::money::Usd;
@@ -380,6 +381,10 @@ impl SessionHost for LiveHost {
     }
 
     async fn close(&self) {
+        self.close_for(EndReason::Other).await;
+    }
+
+    async fn close_for(&self, reason: EndReason) {
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -389,7 +394,7 @@ impl SessionHost for LiveHost {
         }
         {
             let mut session = self.session.lock().await;
-            if let Err(e) = session.close().await {
+            if let Err(e) = session.close_for(reason).await {
                 tracing::warn!("closing session {}: {e}", self.id);
             }
             copy_status(&self.glance, &session);

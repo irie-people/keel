@@ -6,10 +6,49 @@
 use crate::gate::Call;
 use crate::session::{AgentSession, StartContext};
 use keel_core::CancellationToken;
-use keel_core::event::EventKind;
+use keel_core::event::{EventKind, TurnEnd};
 use keel_core::hooks::{HookAgent, HookCall, HookEvent, HookOutcome, HookVerdict};
+use keel_core::provider::ProviderError;
 use keel_core::store::StoreError;
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::task::JoinHandle;
+
+/// How long the next prompt, or the session's end, waits for the hooks of the
+/// turn before it. A hook may run for minutes; the user may not have to.
+const SETTLE: Duration = Duration::from_secs(5);
+
+/// The hooks of a turn that is over, still running: nobody waits for them, and
+/// what they say changes nothing.
+pub(crate) struct Afterwards {
+    event: HookEvent,
+    subject: String,
+    hooks: JoinHandle<(HookOutcome, Duration)>,
+}
+
+/// Why a turn gave up.
+#[derive(Clone, Debug)]
+pub(crate) struct Failure {
+    /// Claude Code's name for it.
+    pub(crate) kind: &'static str,
+    /// What the user was shown.
+    pub(crate) text: String,
+}
+
+/// Claude Code's name for a failure of the model's side.
+pub(crate) fn error_type(e: &ProviderError) -> &'static str {
+    match e {
+        ProviderError::Auth(_) => "authentication_failed",
+        ProviderError::RateLimited { .. } => "rate_limit",
+        ProviderError::Overloaded(_) | ProviderError::Server { .. } => "server_error",
+        ProviderError::ContextTooLong(_) | ProviderError::InvalidRequest(_) => "invalid_request",
+        ProviderError::UnknownModel(_) => "model_not_found",
+        ProviderError::Network(_)
+        | ProviderError::Stream(_)
+        | ProviderError::Cancelled
+        | ProviderError::Other(_) => "unknown",
+    }
+}
 
 /// A hook's context, as the model reads it.
 pub(crate) fn context_note(context: &str) -> String {
@@ -69,12 +108,22 @@ impl AgentSession {
         if !self.deps.hooks.wants(event) {
             return Ok(HookOutcome::default());
         }
-        let fields = match fields() {
+        let call = self.moment(event, subject, fields());
+        let started = tokio::time::Instant::now();
+        let outcome = self.deps.hooks.run(call, cancel).await;
+        self.keep(event, subject, &outcome, started.elapsed())
+            .await?;
+        Ok(outcome)
+    }
+
+    /// What the hooks of `event` are told.
+    fn moment(&self, event: HookEvent, subject: Option<&str>, fields: Value) -> HookCall {
+        let fields = match fields {
             Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
         let id = self.log.session_id().clone();
-        let call = HookCall {
+        HookCall {
             event,
             cwd: self.opts.meta.cwd.clone(),
             mode: self.mode,
@@ -86,19 +135,27 @@ impl AgentSession {
             session_id: id,
             subject: subject.map(str::to_string),
             fields,
-        };
-        let started = tokio::time::Instant::now();
-        let outcome = self.deps.hooks.run(call, cancel).await;
+        }
+    }
+
+    /// Log what the hooks of a moment said, and show the user their lines.
+    async fn keep(
+        &self,
+        event: HookEvent,
+        subject: Option<&str>,
+        outcome: &HookOutcome,
+        took: Duration,
+    ) -> Result<(), StoreError> {
         if outcome.is_empty() {
-            return Ok(outcome);
+            return Ok(());
         }
         self.log
             .persist(EventKind::HookRan {
                 event,
                 subject: subject.map(str::to_string),
                 verdict: outcome.verdict,
-                message: said(&outcome),
-                duration_ms: millis(started.elapsed()),
+                message: said(outcome),
+                duration_ms: millis(took),
             })
             .await?;
         for line in &outcome.messages {
@@ -107,7 +164,80 @@ impl AgentSession {
         if let Some(reason) = &outcome.stop {
             self.log.warn(ended_by(event, reason));
         }
-        Ok(outcome)
+        Ok(())
+    }
+
+    /// The turn is over as `end` says, and `failure` says what went wrong.
+    /// Each prompt the hooks were shown ends in a `Stop`, a `StopFailure` or
+    /// an `Interrupt`, so that who watches through them never takes a session
+    /// for working that waits. A turn a `Stop` hook ended had its `Stop`; a
+    /// subagent's end is its parent's to see.
+    ///
+    /// The hooks run on their own: after an interrupt the user has the prompt
+    /// back at once.
+    pub(crate) fn fire_over(&mut self, end: &TurnEnd, at_stop: bool, failure: Option<Failure>) {
+        let gave_up = |why: &str| Failure {
+            kind: "unknown",
+            text: why.to_string(),
+        };
+        let interrupt = |source: &str, reason: &str| {
+            let fields = json!({"source": source, "reason": reason});
+            (HookEvent::Interrupt, source.to_string(), fields)
+        };
+        let failure = match end {
+            TurnEnd::Completed => return,
+            TurnEnd::Stopped if at_stop => return,
+            TurnEnd::Stopped | TurnEnd::Interrupted => None,
+            TurnEnd::Error => failure.or_else(|| Some(gave_up("the turn failed"))),
+            TurnEnd::MaxTurns => Some(gave_up("the turn reached its limit of model calls")),
+            TurnEnd::Refusal => Some(gave_up("the model declined")),
+            TurnEnd::Stuck => Some(gave_up("the model kept making the same call")),
+        };
+        let (event, subject, fields) = match failure {
+            Some(f) => (
+                HookEvent::StopFailure,
+                f.kind.to_string(),
+                json!({"error": f.kind, "last_assistant_message": f.text}),
+            ),
+            None if *end == TurnEnd::Stopped => interrupt("system", "other"),
+            None => interrupt("user", "stop"),
+        };
+        if self.is_subagent() || !self.deps.hooks.wants(event) {
+            return;
+        }
+        let call = self.moment(event, Some(&subject), fields);
+        let runner = self.deps.hooks.clone();
+        self.afterwards = Some(Afterwards {
+            event,
+            subject,
+            hooks: tokio::spawn(async move {
+                let started = tokio::time::Instant::now();
+                // The turn's own token may be what ended it.
+                let outcome = runner.run(call, &CancellationToken::new()).await;
+                (outcome, started.elapsed())
+            }),
+        });
+    }
+
+    /// Wait for the hooks of the last turn, so that no hook hears of the next
+    /// prompt, or of the session's end, before it heard how that turn went.
+    /// One that takes longer than [`SETTLE`] is left to itself.
+    pub(crate) async fn settle(&mut self) -> Result<(), StoreError> {
+        let Some(after) = self.afterwards.take() else {
+            return Ok(());
+        };
+        let Ok(ended) = tokio::time::timeout(SETTLE, after.hooks).await else {
+            let event = after.event;
+            self.log
+                .warn(format!("went on without a {event} hook that still runs"));
+            return Ok(());
+        };
+        // A runner that panicked said nothing.
+        let Ok((outcome, took)) = ended else {
+            return Ok(());
+        };
+        self.keep(after.event, Some(&after.subject), &outcome, took)
+            .await
     }
 
     /// The session began, or was resumed. The hooks' context waits for the

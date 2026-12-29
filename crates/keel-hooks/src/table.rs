@@ -49,7 +49,9 @@ impl Hook {
             HookEvent::SessionEnd => given.map_or(Duration::from_millis(1500), |d| {
                 d.min(Duration::from_secs(60))
             }),
-            HookEvent::UserPromptSubmit => given.unwrap_or(Duration::from_secs(30)),
+            HookEvent::UserPromptSubmit | HookEvent::Interrupt => {
+                given.unwrap_or(Duration::from_secs(30))
+            }
             _ => given.unwrap_or(Duration::from_secs(600)),
         }
     }

@@ -278,6 +278,7 @@ async fn each_moment_has_its_default_timeout() {
     for (event, seconds) in [
         (HookEvent::PreToolUse, 600.0),
         (HookEvent::UserPromptSubmit, 30.0),
+        (HookEvent::Interrupt, 30.0),
         (HookEvent::SessionEnd, 1.5),
     ] {
         let out = Bed::new().run(event, vec![cmd("sleep 30000")]).await;

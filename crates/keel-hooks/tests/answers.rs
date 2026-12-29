@@ -45,7 +45,14 @@ async fn exit_two_refuses_as_the_event_allows() {
         assert!(!out.blocked, "{event}");
         assert_eq!(out.context.as_deref(), Some("not allowed"), "{event}");
     }
-    for event in [PermissionRequest, SessionStart, Notification, SessionEnd] {
+    for event in [
+        PermissionRequest,
+        SessionStart,
+        Notification,
+        StopFailure,
+        Interrupt,
+        SessionEnd,
+    ] {
         let out = Bed::new().run(event, hook()).await;
         assert!(!out.blocked && out.verdict.is_none(), "{event}");
         assert!(out.context.is_none(), "{event}");

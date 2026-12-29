@@ -37,6 +37,11 @@ pub enum HookEvent {
     PreCompact,
     /// The model answered and the turn is about to end.
     Stop,
+    /// The turn gave up: the model could not be reached, declined, or ran
+    /// into one of keel's limits.
+    StopFailure,
+    /// The turn was cut short, by the user or by a hook.
+    Interrupt,
     /// A subagent starts.
     SubagentStart,
     /// A subagent's turn is about to end.
@@ -47,7 +52,7 @@ pub enum HookEvent {
 
 impl HookEvent {
     /// Every moment, in the order a session meets them.
-    pub const ALL: [HookEvent; 12] = [
+    pub const ALL: [HookEvent; 14] = [
         HookEvent::SessionStart,
         HookEvent::UserPromptSubmit,
         HookEvent::PreToolUse,
@@ -57,6 +62,8 @@ impl HookEvent {
         HookEvent::Notification,
         HookEvent::PreCompact,
         HookEvent::Stop,
+        HookEvent::StopFailure,
+        HookEvent::Interrupt,
         HookEvent::SubagentStart,
         HookEvent::SubagentStop,
         HookEvent::SessionEnd,
@@ -74,6 +81,8 @@ impl HookEvent {
             HookEvent::Notification => "Notification",
             HookEvent::PreCompact => "PreCompact",
             HookEvent::Stop => "Stop",
+            HookEvent::StopFailure => "StopFailure",
+            HookEvent::Interrupt => "Interrupt",
             HookEvent::SubagentStart => "SubagentStart",
             HookEvent::SubagentStop => "SubagentStop",
             HookEvent::SessionEnd => "SessionEnd",
@@ -83,6 +92,32 @@ impl HookEvent {
     /// The moment a settings key names, if keel knows it.
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|e| e.as_str() == name)
+    }
+}
+
+/// Why a session ends, as its `SessionEnd` hooks are told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EndReason {
+    /// The user cleared the conversation.
+    Clear,
+    /// The user went on with another session.
+    Resume,
+    /// The user left at the prompt.
+    PromptInputExit,
+    /// Anything else.
+    #[default]
+    Other,
+}
+
+impl EndReason {
+    /// Claude Code's name for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EndReason::Clear => "clear",
+            EndReason::Resume => "resume",
+            EndReason::PromptInputExit => "prompt_input_exit",
+            EndReason::Other => "other",
+        }
     }
 }
 

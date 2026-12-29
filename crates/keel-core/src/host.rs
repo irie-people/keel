@@ -11,6 +11,7 @@ use crate::checkpoint::RewindReport;
 use crate::config::McpServerConfig;
 use crate::event::{Event, InputOrigin, TurnEnd};
 use crate::ext::{AgentDef, CommandInfo};
+use crate::hooks::EndReason;
 use crate::ids::{Seq, SessionId};
 use crate::message::ImageSource;
 use crate::money::Usd;
@@ -219,6 +220,11 @@ pub trait SessionHost: Send + Sync {
     /// End the session: run its last hooks, stop what it started. Calls after
     /// this answer `Closed`.
     async fn close(&self);
+
+    /// The same, for a reason its last hooks are told.
+    async fn close_for(&self, _reason: EndReason) {
+        self.close().await;
+    }
 }
 
 /// Opens sessions.

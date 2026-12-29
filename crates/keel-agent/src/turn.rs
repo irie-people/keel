@@ -2,7 +2,7 @@
 
 use crate::compact::{Compacted, Trigger};
 use crate::guard::RepeatGuard;
-use crate::hooks::{PromptCheck, because, context_note};
+use crate::hooks::{Failure, PromptCheck, because, context_note, error_type};
 use crate::inbox::News;
 use crate::session::{AgentError, AgentSession, TurnOutcome};
 use keel_core::CancellationToken;
@@ -54,6 +54,10 @@ pub(crate) struct TurnState {
     /// The files were copied, or could not be; the turn does not try again.
     pub(crate) checkpointed: bool,
     pub(crate) guard: RepeatGuard,
+    /// A `Stop` hook ended the turn.
+    stopped_at_stop: bool,
+    /// What the failure was that ended the turn.
+    failure: Option<Failure>,
     text: String,
 }
 
@@ -79,6 +83,7 @@ impl AgentSession {
         input: UserInput,
         cancel: CancellationToken,
     ) -> Result<TurnOutcome, AgentError> {
+        self.settle().await?;
         self.flush_pending().await?;
         self.repair_dangling().await?;
         let mut t = TurnState {
@@ -100,6 +105,7 @@ impl AgentSession {
             })
             .await?;
         self.turns += 1;
+        self.fire_over(&reason, t.stopped_at_stop, t.failure);
         Ok(TurnOutcome {
             reason,
             text: t.text,
@@ -270,8 +276,8 @@ impl AgentSession {
                 }
                 StopReason::PauseTurn => {
                     if t.pauses >= MAX_PAUSES {
-                        self.error("the model paused its turn too many times".to_string())
-                            .await?;
+                        let text = "the model paused its turn too many times";
+                        self.failed("unknown", text.to_string(), t).await?;
                         return Ok(TurnEnd::Error);
                     }
                     t.pauses += 1;
@@ -291,8 +297,8 @@ impl AgentSession {
                         StopReason::Other { reason } => reason.clone(),
                         _ => "context window exceeded".to_string(),
                     };
-                    self.error(format!("the model stopped for an unknown reason: {why}"))
-                        .await?;
+                    let text = format!("the model stopped for an unknown reason: {why}");
+                    self.failed("unknown", text, t).await?;
                     return Ok(TurnEnd::Error);
                 }
             }
@@ -350,7 +356,8 @@ impl AgentSession {
                     if cancel.is_cancelled() || ce == ProviderError::Cancelled {
                         return Ok(Some(TurnEnd::Interrupted));
                     }
-                    self.error(format!("{e}; compaction failed: {ce}")).await?;
+                    let text = format!("{e}; compaction failed: {ce}");
+                    self.failed(error_type(&e), text, t).await?;
                     return Ok(Some(TurnEnd::Error));
                 }
                 Err(other) => return Err(other),
@@ -372,7 +379,7 @@ impl AgentSession {
             }
             return Ok(None);
         }
-        self.error(e.to_string()).await?;
+        self.failed(error_type(&e), e.to_string(), t).await?;
         Ok(Some(TurnEnd::Error))
     }
 
@@ -392,6 +399,7 @@ impl AgentSession {
         }
         let hook = self.fire_stop(reply, t.stop_blocks > 0, cancel).await?;
         if hook.stop.is_some() {
+            t.stopped_at_stop = true;
             return Ok(Some(TurnEnd::Stopped));
         }
         if cancel.is_cancelled() {
@@ -425,6 +433,20 @@ impl AgentSession {
         })
         .await?;
         Ok(None)
+    }
+
+    /// Persist the error that ends the turn, and keep it for the hooks.
+    async fn failed(
+        &self,
+        kind: &'static str,
+        text: String,
+        t: &mut TurnState,
+    ) -> Result<(), StoreError> {
+        t.failure = Some(Failure {
+            kind,
+            text: text.clone(),
+        });
+        self.error(text).await
     }
 
     /// Persist a non-fatal error.

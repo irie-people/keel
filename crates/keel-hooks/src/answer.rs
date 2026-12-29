@@ -121,6 +121,8 @@ fn refuse(out: &mut HookOutcome, event: HookEvent, hook: &Hook, why: &str) {
         | HookEvent::Notification
         | HookEvent::SessionStart
         | HookEvent::SubagentStart
+        | HookEvent::StopFailure
+        | HookEvent::Interrupt
         | HookEvent::SessionEnd
             if silent =>
         {
@@ -130,6 +132,8 @@ fn refuse(out: &mut HookOutcome, event: HookEvent, hook: &Hook, why: &str) {
         | HookEvent::Notification
         | HookEvent::SessionStart
         | HookEvent::SubagentStart
+        | HookEvent::StopFailure
+        | HookEvent::Interrupt
         | HookEvent::SessionEnd => note(out, format!("{}: {why}", hook.label())),
     }
 }
@@ -252,9 +256,12 @@ fn apply(
     reply: Reply,
     specific: Option<Specific>,
 ) {
-    // Claude Code drops every field of a SessionEnd answer, and the stop and
-    // message of the two below.
-    if event == HookEvent::SessionEnd {
+    // Claude Code drops every field of an answer to what is over already, and
+    // the stop and message of the two below.
+    if matches!(
+        event,
+        HookEvent::StopFailure | HookEvent::Interrupt | HookEvent::SessionEnd
+    ) {
         return;
     }
     if !matches!(event, HookEvent::Notification | HookEvent::PreCompact) {
@@ -362,6 +369,8 @@ fn apply(
         HookEvent::Notification
         | HookEvent::SessionStart
         | HookEvent::SubagentStart
+        | HookEvent::StopFailure
+        | HookEvent::Interrupt
         | HookEvent::SessionEnd => {}
     }
     if !matches!(event, HookEvent::Notification | HookEvent::PreCompact)

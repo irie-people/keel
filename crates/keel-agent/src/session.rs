@@ -1,9 +1,11 @@
 //! The session: what it is built from, how it starts or resumes, its event
 //! log and what it reports about itself.
 
+use crate::hooks::Afterwards;
 use crate::log::Log;
 use keel_core::context::ContextBudget;
 use keel_core::event::{self, Event, EventKind, TurnEnd};
+use keel_core::hooks::EndReason;
 use keel_core::ids::{Seq, SessionId};
 use keel_core::message::Message;
 use keel_core::money::Usd;
@@ -208,6 +210,8 @@ pub struct AgentSession {
     /// The user was told that files may not come back.
     pub(crate) checkpoint_warned: bool,
     pub(crate) closed: bool,
+    /// The last turn's hooks, when they run past its end.
+    pub(crate) afterwards: Option<Afterwards>,
     /// The context the last reply used (its input plus its output) and the
     /// number of messages once that reply was added.
     pub(crate) last_usage: Option<(u64, usize)>,
@@ -259,6 +263,7 @@ impl AgentSession {
             stop_first: None,
             checkpoint_warned: false,
             closed: false,
+            afterwards: None,
             last_usage: None,
             session_usage: Usage::default(),
             turns: 0,
@@ -368,18 +373,25 @@ impl AgentSession {
         self.deps.inbox.clone()
     }
 
+    /// End the session for no reason that has a name; see
+    /// [`AgentSession::close_for`].
+    pub async fn close(&mut self) -> Result<(), AgentError> {
+        self.close_for(EndReason::Other).await
+    }
+
     /// End the session: persist what is queued and run the `SessionEnd`
     /// hooks, unless this is a subagent's (its end is `SubagentStop`). A second
     /// call does nothing. The session must not be used afterwards.
-    pub async fn close(&mut self) -> Result<(), AgentError> {
+    pub async fn close_for(&mut self, reason: EndReason) -> Result<(), AgentError> {
         if std::mem::replace(&mut self.closed, true) {
             return Ok(());
         }
+        let settled = self.settle().await;
         let flushed = self.flush_pending().await;
         if self.is_subagent() {
             return Ok(flushed?);
         }
-        let reason = "other";
+        let reason = reason.as_str();
         self.fire(
             HookEvent::SessionEnd,
             Some(reason),
@@ -387,7 +399,8 @@ impl AgentSession {
             &CancellationToken::new(),
         )
         .await?;
-        Ok(flushed?)
+        flushed?;
+        Ok(settled?)
     }
 
     /// Take up a mode change and persist the events that wait.

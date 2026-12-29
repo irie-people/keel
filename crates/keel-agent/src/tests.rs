@@ -2,6 +2,7 @@
 //! has the harness and the plain turns; the modules have the rest.
 
 mod cut_short;
+mod endings;
 mod gate;
 mod hooks;
 mod mid_turn;

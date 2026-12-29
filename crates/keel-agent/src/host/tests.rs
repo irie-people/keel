@@ -5,10 +5,11 @@ use crate::session::{AgentDeps, SessionOptions};
 use keel_core::context::{Compaction, ContextEngine};
 use keel_core::event::TurnEnd;
 use keel_core::ext::SkillInfo;
+use keel_core::hooks::{EndReason, HookEvent};
 use keel_core::message::Message;
 use keel_core::provider::{ModelInfo, ModelRequest, Provider, ProviderError, SystemBlock};
 use keel_core::store::SessionMeta;
-use keel_core::testing::{AutoApprover, MemoryStore, ScriptedProvider};
+use keel_core::testing::{AutoApprover, FakeHooks, MemoryStore, ScriptedProvider};
 use keel_core::tool::{
     AccessKind, InMemoryFileTracker, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry,
     ToolSpec,
@@ -142,6 +143,7 @@ struct H {
     started: Arc<Notify>,
     stopped: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<Event>>>,
+    hooks: Arc<FakeHooks>,
 }
 
 async fn start() -> H {
@@ -155,6 +157,7 @@ async fn start_with(on_mode: Option<ModeHook>) -> H {
     let stopped = Arc::new(AtomicBool::new(false));
     let seen: Arc<Mutex<Vec<Event>>> = Arc::default();
     let inbox = Inbox::new();
+    let hooks = Arc::new(FakeHooks::new());
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(BlockTool {
         started: started.clone(),
@@ -174,7 +177,7 @@ async fn start_with(on_mode: Option<ModeHook>) -> H {
         store: Arc::new(MemoryStore::new()),
         files: Arc::new(InMemoryFileTracker::new()),
         sink,
-        hooks: Arc::new(keel_core::NoHooks),
+        hooks: hooks.clone(),
         checkpoints: Arc::new(keel_core::NoCheckpoints),
         inbox: inbox.clone(),
     };
@@ -204,6 +207,7 @@ async fn start_with(on_mode: Option<ModeHook>) -> H {
         started,
         stopped,
         seen,
+        hooks,
     }
 }
 
@@ -484,6 +488,21 @@ async fn closing_ends_a_running_turn_and_stops_what_the_session_started() {
     // The log can still be read, and closing twice is harmless.
     assert!(!h.host.history().await.unwrap().is_empty());
     h.host.close().await;
+}
+
+#[tokio::test]
+async fn the_last_hooks_are_told_why_the_session_ends() {
+    let h = start().await;
+    let (turn, _cancel) = h.blocked_turn().await;
+    h.host.close_for(EndReason::Clear).await;
+    turn.await.unwrap().unwrap();
+    h.host.close().await;
+    let ends = [HookEvent::Interrupt, HookEvent::SessionEnd];
+    assert!(h.hooks.events().ends_with(&ends), "{:?}", h.hooks.events());
+    assert_eq!(
+        h.hooks.calls_of(HookEvent::SessionEnd)[0].fields["reason"],
+        "clear"
+    );
 }
 
 #[tokio::test]

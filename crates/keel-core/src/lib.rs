@@ -71,8 +71,8 @@ pub use context::{Compaction, ContextBudget, ContextEngine};
 pub use event::{Event, EventKind, InputOrigin, TurnEnd, in_force, transcript};
 pub use ext::{AgentDef, Catalog, CommandInfo, EmptyCatalog, ExtError, SkillInfo};
 pub use hooks::{
-    HookAgent, HookCall, HookEvent, HookGroup, HookOutcome, HookRunner, HookSpec, HookVerdict,
-    HooksConfig, NoHooks, merge_hooks,
+    EndReason, HookAgent, HookCall, HookEvent, HookGroup, HookOutcome, HookRunner, HookSpec,
+    HookVerdict, HooksConfig, NoHooks, merge_hooks,
 };
 pub use host::{
     ChildSpec, EventSink, HostError, HostFactory, HostStatus, OpenFrom, OpenRequest, SessionHost,

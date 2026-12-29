@@ -212,8 +212,6 @@ months), usage by project.
 
 ## Known gaps
 
-- "Always" at a prompt allows the whole tool for the session; it should allow
-  the command that was asked about.
 - A project's machine-local Claude Code settings file is not read.
 - A rule that closes a folder by its full path, inside the project, can be got
   round by a command that renames the folder above it. Bare names (`secrets`,
