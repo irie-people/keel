@@ -106,16 +106,25 @@ on the same model.
    - *Memory files:* an index read at the start, one fact a file, with the
      session it came from.
 7. **Every token counted, every slot shared.**
-   - *A line for the model.* All keel processes on one server take turns, two at
-     work at first. Without a line, 30 agents on a server with four slots timed
-     out and began again: 97 of 109 requests failed one morning.
+   - *A line for the model.* Keel processes on one server take turns, as many at
+     once as it has slots. Without a line, 30 agents on a server with four slots
+     timed out and began again: 97 of 109 requests failed one morning. A server
+     that other programs use too needs the line in front of it, and keel's own
+     then switches off (`at_once = 0`).
    - *Subagents on a budget:* a cap on turns and tokens, the cheapest model that
      does the job, a report of set length in place of a transcript, and what each
      one used shown to its parent.
    - *A ledger:* tokens read, reused and written, by turn, tool and session, and
      what the largest tool answers cost.
-   - The prompt's start never changes in a session, so that a server reuses it
-     (built); long outputs go to a file (built).
+   - *Only ever added to.* A local server can go on from a saved prompt only when
+     the new one continues where the old one ended; any change before that means
+     reading all of it again. With room for saved prompts and nothing changed in
+     the middle, one server computed 22% of the tokens in long prompts, not 98%.
+     So the prompt's start never changes in a session (built); a peer's news, a
+     finding or a recalled memory comes as a new message at the end; and old tool
+     output is cut only at a compaction. A test holds each request to be the one
+     before it, continued.
+   - Long outputs go to a file (built).
 8. **A hive.** One SQLite file per project, a crate of its own (keel-hive), off
    until a session has company. Kept small, as the research says: no memory
    product was worth installing, and the gain is in knowing who does what.
