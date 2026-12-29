@@ -104,9 +104,12 @@ on the same model.
    - *Hand on:* a new session starts from the note, on any model or provider.
    - *Recall:* a tool that searches the logs of past sessions by words. At a 35B
      model's size, searching the other agents' records does about as well as a
-     shared memory product.
+     shared memory product. No agent we watched for two weeks used the search it
+     had, so the tool's description says when to; and what it finds is a hint to
+     check, never an order: one planted record broke a quarter of the steps.
    - *Memory files:* an index read at the start, one fact a file, with the
-     session it came from.
+     session it came from. The list stays short, and keel writes to it: small
+     models hardly ever do, and lists that only grow made agents worse.
 7. **Every token counted, every slot shared.**
    - *A line for the model.* Keel processes on one server take turns, as many at
      once as it has slots. Without a line, 30 agents on a server with four slots
@@ -115,13 +118,15 @@ on the same model.
      then switches off (`at_once = 0`).
    - *Subagents on a budget:* a cap on turns and tokens, the cheapest model that
      does the job, a report of set length in place of a transcript, and what each
-     one used shown to its parent.
+     one used shown to its parent. Never two on the same code at once (16% of
+     jobs done, against 62% by one agent). What they share is named exactly before
+     they start, and done means that a command passed.
    - *A ledger:* tokens read, reused and written, by turn, tool and session, and
      what the largest tool answers cost.
    - *Only ever added to.* A local server can go on from a saved prompt only when
      the new one continues where the old one ended; any change before that means
      reading all of it again. With room for saved prompts and nothing changed in
-     the middle, one server computed 22% of the tokens in long prompts, not 98%.
+     the middle, one server computed 28% of the tokens it was sent, not 98%.
      So the prompt's start never changes in a session (built); a peer's news, a
      finding or a recalled memory comes as a new message at the end; and old tool
      output is cut only at a compaction. A test holds each request to be the one
@@ -137,10 +142,14 @@ on the same model.
      agent says so, can be contested, and is shown with its standing. One false
      entry that nobody contests is otherwise repeated almost every time.
    - *Little of it in the prompt:* what my peers are doing and what is new, a few
-     lines; the rest by search. Never the user's word: a peer's note is marked as
-     a peer's.
-   - The proof it needs: the same split job with and without it, on time, tokens
-     and repeated work. If it does not win, it stays off.
+     lines; the rest by search, and all of it by search in a large group, where a
+     board everybody reads costs more than it gives. Never the user's word: a
+     peer's note is marked as a peer's.
+   - No locks that an agent holds: they stall the rest.
+   - The proof it needs: the same twenty or so jobs with it, without it, and with
+     plain recall in its place, counted by finished work, then time and tokens.
+     Published trials put a plain search level with shared memory, so recall comes
+     first. If the hive does not win, it stays off.
 9. **The switch.** A kind of session moves to keel when its rows in PARITY.md are
    done, keel passes no fewer tasks than Claude Code on the same model
    (`tools/harness_bench.py`), and a week of real use lost no work. First helpers
