@@ -115,8 +115,14 @@ impl PermissionPolicy for RulePolicy {
             return Decision::Ask;
         }
 
+        // Outside the sandbox nothing holds a command that only looked like a
+        // read, so there it takes the user's word: a rule or a yes.
+        let held = !call
+            .input
+            .get("unsandboxed")
+            .is_some_and(|v| v != &serde_json::Value::Bool(false));
         let access = match line {
-            Some(line) if shell::only_reads(line) => AccessKind::Read,
+            Some(line) if held && shell::only_reads(line) => AccessKind::Read,
             _ => call.access,
         };
         if call.mode == PermissionMode::Plan && access != AccessKind::Read {
@@ -129,7 +135,8 @@ impl PermissionPolicy for RulePolicy {
                 !line.opaque
                     && !line.parts.is_empty()
                     && line.parts.iter().all(|part| {
-                        shell::part_reads(part) || allow.iter().any(|r| r.allows_part(part))
+                        (held && shell::part_reads(part))
+                            || allow.iter().any(|r| r.allows_part(part))
                     })
             }
             None => allow.iter().any(|r| r.covers(call)),

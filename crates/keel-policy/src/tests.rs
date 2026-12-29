@@ -283,3 +283,21 @@ fn auto_edits_the_project_and_asks_at_its_edges() {
     c.cwd = home;
     assert_eq!(edit(&c, ".zshrc", Auto), Decision::Ask);
 }
+
+#[test]
+fn leaving_the_sandbox_takes_a_rule_or_a_yes_even_for_a_read() {
+    let c = case(&[], &[], &["Bash(git log:*)"]);
+    let run = |command: &str, unsandboxed: Value, mode| {
+        let input = json!({ "command": command, "unsandboxed": unsandboxed });
+        c.call("Bash", input, mode, false)
+    };
+    for mode in [Asks, AcceptEdits, Auto] {
+        for command in ["ls -la", "echo x >&1/../.git/hooks/pre-commit"] {
+            assert_eq!(run(command, json!(true), mode), Decision::Ask, "{mode}");
+        }
+        assert_eq!(run("git log -3", json!(true), mode), Decision::Allow);
+        // Any value but false leaves it, as keel-exec reads the field.
+        assert_eq!(run("ls", json!("no"), mode), Decision::Ask);
+        assert_eq!(run("ls", json!(false), mode), Decision::Allow);
+    }
+}
