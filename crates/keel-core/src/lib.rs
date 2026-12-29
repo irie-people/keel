@@ -90,7 +90,7 @@ pub use provider::{
     ModelInfo, ModelRequest, ModelResponse, Provider, ProviderError, ProviderRegistry, StopReason,
     StreamEvent, Usage,
 };
-pub use rpc::{Frame, Incoming, Peer, RpcError};
+pub use rpc::{Frame, Incoming, Peer, RpcError, Sent};
 pub use store::{SearchHit, SessionMeta, SessionStore, StoreError};
 pub use tool::{
     AccessKind, CALL_TOOL, FIND_TOOL, FileTracker, OpenGuard, PathGuard, ProgressSink, Tool,

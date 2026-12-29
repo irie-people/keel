@@ -75,6 +75,15 @@ pub struct McpServerConfig {
     pub inline: Vec<String>,
     /// Tools of this server that are never offered.
     pub disabled_tools: Vec<String>,
+    /// True when the entry was handed over by another program and not read
+    /// from a config file: `${NAME}` in its values is then text, and is
+    /// never filled in from keel's environment.
+    #[serde(skip_serializing_if = "is_false")]
+    pub literal: bool,
+}
+
+fn is_false(flag: &bool) -> bool {
+    !*flag
 }
 
 impl Default for McpServerConfig {
@@ -90,6 +99,7 @@ impl Default for McpServerConfig {
             enabled: true,
             inline: Vec::new(),
             disabled_tools: Vec::new(),
+            literal: false,
         }
     }
 }
@@ -154,6 +164,9 @@ pub struct CheckpointConfig {
     pub max_files: usize,
     /// A file larger than this many megabytes is left out of the copies.
     pub max_file_mb: u64,
+    /// A folder whose files to copy come to more than this many megabytes
+    /// in all is not checkpointed.
+    pub max_total_mb: u64,
 }
 
 impl Default for CheckpointConfig {
@@ -162,6 +175,7 @@ impl Default for CheckpointConfig {
             enabled: true,
             max_files: 20_000,
             max_file_mb: 5,
+            max_total_mb: 1024,
         }
     }
 }
@@ -342,11 +356,19 @@ impl KeelConfig {
         self
     }
 
-    /// Whether `cwd` lies in a folder the user trusts.
-    pub fn trusts(&self, cwd: &Path) -> bool {
-        self.trust
-            .iter()
-            .any(|t| cwd.starts_with(util::absolute(cwd, t)))
+    /// Whether `dir` lies in a folder the user trusts. Both are cleaned of
+    /// `.` and `..` and, where they exist, of links first, so a path cannot
+    /// borrow a trusted folder's name on its way to another folder. Ask it
+    /// about the folder a file was found in, not about the folder a search
+    /// for the file started from. An entry that is not a whole path (after
+    /// `~`) names no folder and trusts nothing: read against the folder
+    /// asked about, `.` or an empty entry would trust every folder.
+    pub fn trusts(&self, dir: &Path) -> bool {
+        let dir = util::real(dir);
+        self.trust.iter().any(|entry| {
+            let folder = util::expand_tilde(entry);
+            folder.is_absolute() && dir.starts_with(util::real(&folder))
+        })
     }
 
     /// What a project the user does not trust may set. Its file came with the
@@ -375,9 +397,12 @@ impl KeelConfig {
     /// what cannot loosen anything. A missing file is an empty one.
     pub fn load(cwd: &Path) -> Result<Self, ConfigError> {
         let mut cfg = read_optional(&util::keel_config_dir().join("config.toml"))?;
-        if let Some(project) = project_file(cwd) {
+        let cwd = util::real(cwd);
+        if let Some(project) = project_file(&cwd) {
             let over = read_optional(&project)?;
-            let trusted = cfg.trusts(cwd);
+            // Judged for the folder the file sits in: one found above a
+            // trusted folder is not covered by it.
+            let trusted = project_dir(&project).is_some_and(|dir| cfg.trusts(dir));
             cfg = cfg.merge(if trusted { over } else { over.untrusted() });
         }
         Ok(cfg)
@@ -403,6 +428,11 @@ pub fn project_file(cwd: &Path) -> Option<PathBuf> {
     cwd.ancestors()
         .map(|dir| dir.join(".keel").join("config.toml"))
         .find(|p| p.is_file())
+}
+
+/// The folder a project file belongs to: the one that holds its `.keel`.
+pub fn project_dir(project_file: &Path) -> Option<&Path> {
+    project_file.parent().and_then(Path::parent)
 }
 
 #[cfg(test)]
@@ -604,6 +634,96 @@ extra = ["MultiEdit", "ApplyPatch"]
         assert!(cfg.trusts(Path::new("/home/alice/work/app")));
         assert!(!cfg.trusts(Path::new("/home/alice/workshop")));
         assert!(!KeelConfig::default().trusts(Path::new("/")));
+    }
+
+    #[test]
+    fn trust_is_not_borrowed_by_a_path_that_leaves_the_folder() {
+        let cfg = KeelConfig::parse("trust = [\"/home/alice/work\"]").unwrap();
+        assert!(!cfg.trusts(Path::new("/home/alice/work/../elsewhere")));
+        assert!(!cfg.trusts(Path::new("/home/alice/work/app/../../elsewhere")));
+        assert!(cfg.trusts(Path::new("/home/alice/work/./app/../lib")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_follows_a_link_to_where_it_leads() {
+        let dir = std::env::temp_dir().join(format!("keel-core-trust-{}", uuid::Uuid::now_v7()));
+        let trusted = dir.join("trusted");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&trusted).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, trusted.join("way-out")).unwrap();
+        let cfg = KeelConfig {
+            trust: vec![trusted.to_string_lossy().into_owned()],
+            ..KeelConfig::default()
+        };
+        assert!(cfg.trusts(&trusted));
+        assert!(!cfg.trusts(&trusted.join("way-out")));
+        assert!(!cfg.trusts(&trusted.join("way-out").join("..")));
+        assert!(!cfg.trusts(&trusted.join("way-out").join("new")));
+        assert!(!cfg.trusts(&elsewhere));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_project_file_above_the_trusted_folder_is_not_trusted() {
+        let dir = std::env::temp_dir().join(format!("keel-core-above-{}", uuid::Uuid::now_v7()));
+        let app = dir.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(dir.join(".keel")).unwrap();
+        let file = dir.join(".keel").join("config.toml");
+        std::fs::write(&file, "permission_mode = \"bypassPermissions\"\n").unwrap();
+        let cfg = KeelConfig {
+            trust: vec![app.to_string_lossy().into_owned()],
+            ..KeelConfig::default()
+        };
+        let found = project_file(&util::real(&app)).unwrap();
+        assert_eq!(project_dir(&found), Some(util::real(&dir).as_path()));
+        assert!(cfg.trusts(&app));
+        assert!(!project_dir(&found).is_some_and(|d| cfg.trusts(d)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_trust_entry_that_is_no_whole_path_trusts_nothing() {
+        for entry in ["", ".", "..", "work", "./work"] {
+            let cfg = KeelConfig {
+                trust: vec![entry.to_string()],
+                ..KeelConfig::default()
+            };
+            assert!(!cfg.trusts(Path::new("/home/alice/work")), "{entry:?}");
+            assert!(!cfg.trusts(Path::new("/")), "{entry:?}");
+        }
+        let home = KeelConfig {
+            trust: vec!["~/work".to_string()],
+            ..KeelConfig::default()
+        };
+        assert!(home.trusts(&util::expand_tilde("~/work/app")));
+        assert!(!home.trusts(&util::expand_tilde("~/elsewhere")));
+    }
+
+    #[test]
+    fn an_mcp_entry_is_not_literal_unless_it_says_so() {
+        let server = McpServerConfig::default();
+        assert!(!server.literal);
+        // Left out when written, so a config file written back stays as it was.
+        assert!(!toml::to_string(&server).unwrap().contains("literal"));
+        let cfg =
+            KeelConfig::parse("[mcp_servers.files]\ncommand = \"files\"\nliteral = true").unwrap();
+        assert!(cfg.mcp_servers["files"].literal);
+        let passed = McpServerConfig {
+            literal: true,
+            ..McpServerConfig::default()
+        };
+        assert!(toml::to_string(&passed).unwrap().contains("literal = true"));
+    }
+
+    #[test]
+    fn checkpoints_have_a_limit_on_the_whole_copy() {
+        assert_eq!(CheckpointConfig::default().max_total_mb, 1024);
+        let cfg = KeelConfig::parse("[checkpoints]\nmax_total_mb = 64").unwrap();
+        assert_eq!(cfg.checkpoints.max_total_mb, 64);
+        assert_eq!(cfg.checkpoints.max_files, 20_000);
     }
 
     #[test]

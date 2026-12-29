@@ -91,6 +91,22 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether this call may change files of the work tree, so that the loop
+    /// takes a checkpoint before it. Every call that is not a read, unless
+    /// the tool knows better: one that starts an agent is a read for the
+    /// rules, and the agent may still edit.
+    fn changes_files(&self, input: &Value) -> bool {
+        !matches!(self.access(input), AccessKind::Read)
+    }
+
+    /// Whether making this call again with the same input is ordinary work,
+    /// as for a tool that reads what a running command has printed so far.
+    /// The loop's guard against a model that repeats itself leaves such
+    /// calls out of its count.
+    fn polls(&self, _input: &Value) -> bool {
+        false
+    }
+
     /// Run the call. Cancelling `ctx.cancel` must end it promptly with
     /// `Err(ToolError::Cancelled)`.
     async fn call(&self, input: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError>;

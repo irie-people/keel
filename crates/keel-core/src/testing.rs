@@ -591,6 +591,7 @@ impl Checkpointer for FakeCheckpoints {
         Ok(RewindReport {
             restored: vec![PathBuf::from("restored.txt")],
             removed: Vec::new(),
+            skipped: Vec::new(),
             undo: self.take("before rewind").await?,
         })
     }

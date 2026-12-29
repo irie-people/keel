@@ -59,6 +59,19 @@ impl PermissionMode {
             Self::BypassPermissions => "bypassPermissions",
         }
     }
+
+    /// How much a mode lets run without asking, for comparing two modes:
+    /// plan, default, acceptEdits, auto, bypassPermissions, from 0 to 4. A
+    /// caller who may not loosen a session is held to its mode's rank.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Plan => 0,
+            Self::Default => 1,
+            Self::AcceptEdits => 2,
+            Self::Auto => 3,
+            Self::BypassPermissions => 4,
+        }
+    }
 }
 
 impl fmt::Display for PermissionMode {

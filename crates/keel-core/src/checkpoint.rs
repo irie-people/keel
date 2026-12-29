@@ -17,6 +17,10 @@ pub struct RewindReport {
     pub restored: Vec<PathBuf>,
     /// Files removed because they did not exist then.
     pub removed: Vec<PathBuf>,
+    /// Files the checkpoint holds, or that were made since, which could not
+    /// be put back or removed: the user is told about each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<PathBuf>,
     /// A checkpoint taken just before restoring, so that the restore itself
     /// can be taken back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,6 +47,13 @@ impl From<std::io::Error> for CheckpointError {
 /// Keeps copies of one work tree.
 #[async_trait]
 pub trait Checkpointer: Send + Sync {
+    /// False for one that keeps nothing because checkpoints are switched
+    /// off. The loop then takes none and does not warn that a turn cannot be
+    /// taken back, which it does when [`Checkpointer::take`] gives `None`.
+    fn enabled(&self) -> bool {
+        true
+    }
+
     /// Copy the work tree as it is now. `Ok(None)` when the folder cannot be
     /// covered (too many files, no git to copy with); the caller says so once
     /// and goes on.
@@ -67,6 +78,10 @@ pub struct NoCheckpoints;
 
 #[async_trait]
 impl Checkpointer for NoCheckpoints {
+    fn enabled(&self) -> bool {
+        false
+    }
+
     async fn take(&self, _label: &str) -> Result<Option<CheckpointId>, CheckpointError> {
         Ok(None)
     }
@@ -91,6 +106,7 @@ mod tests {
     #[tokio::test]
     async fn no_checkpoints_takes_none_and_restores_none() {
         let none = NoCheckpoints;
+        assert!(!none.enabled());
         assert_eq!(none.take("turn 1").await, Ok(None));
         let id = CheckpointId("abc".into());
         assert_eq!(

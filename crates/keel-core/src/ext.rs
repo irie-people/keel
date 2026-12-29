@@ -44,6 +44,9 @@ pub struct AgentDef {
     /// gets one its parent lacks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
+    /// Tools it never gets, whatever `tools` says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disallowed_tools: Vec<String>,
     /// A model spec of its own, else the parent's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

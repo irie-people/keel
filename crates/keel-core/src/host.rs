@@ -192,6 +192,14 @@ pub trait SessionHost: Send + Sync {
     /// request; with no turn running it waits for the next one.
     fn steer(&self, text: String);
 
+    /// Take what [`SessionHost::steer`] left that no turn has read, oldest
+    /// first. Whoever drives the session calls it when a turn has ended and
+    /// starts another turn with what it gets, so that words sent just as a
+    /// turn ended are not left waiting for the user to speak again.
+    fn take_steers(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     async fn set_mode(&self, mode: PermissionMode) -> Result<(), HostError>;
 
     /// Compact the conversation now. `instructions` is what to keep.

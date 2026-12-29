@@ -202,6 +202,12 @@ struct Inner {
     waiting: Waiting,
     next_id: AtomicU64,
     closed: CancellationToken,
+    /// Cancelled once nothing more will be read from the other side.
+    ended: CancellationToken,
+    /// Cancelled once the writer has written what was queued and let go.
+    written: CancellationToken,
+    /// Stay open for answers and notifications after the reader ends.
+    linger: bool,
 }
 
 impl Inner {
@@ -220,14 +226,21 @@ impl Inner {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// End the connection: nothing more is read, and every request still
-    /// waiting fails as closed.
-    fn shut(&self) {
-        self.closed.cancel();
+    /// The other side will send nothing more, so no answer can come: every
+    /// request still waiting fails as closed, and so does each new one.
+    fn end(&self) {
+        self.ended.cancel();
         let waiting: Vec<_> = self.waiting().drain().collect();
         for (_, answer) in waiting {
             let _ = answer.send(Err(RpcError::closed()));
         }
+    }
+
+    /// End the connection: nothing more is read, and every request still
+    /// waiting fails as closed.
+    fn shut(&self) {
+        self.closed.cancel();
+        self.end();
     }
 }
 
@@ -241,20 +254,51 @@ impl Drop for Alive {
 }
 
 /// Forgets a request whose caller stopped waiting.
-struct Forget<'a> {
-    inner: &'a Inner,
+struct Forget {
+    inner: Arc<Inner>,
     id: u64,
 }
 
-impl Drop for Forget<'_> {
+impl Drop for Forget {
     fn drop(&mut self) {
         self.inner.waiting().remove(&self.id);
     }
 }
 
+/// A request that went out and whose answer has not been taken yet, from
+/// [`Peer::send_request`]. Dropping it stops waiting; the other side is not
+/// told. Holding one does not keep the connection open.
+pub struct Sent {
+    /// The id the request went out with: what a protocol's own cancel
+    /// notification names.
+    pub id: u64,
+    answered: oneshot::Receiver<Result<Value, RpcError>>,
+    _forget: Forget,
+}
+
+impl Sent {
+    /// Wait for the answer. A connection that closes, or whose other side
+    /// stops sending, answers with [`RpcError::CLOSED`].
+    pub async fn answer(self) -> Result<Value, RpcError> {
+        let Sent {
+            answered, _forget, ..
+        } = self;
+        answered.await.unwrap_or_else(|_| Err(RpcError::closed()))
+    }
+}
+
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sent")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// One end of a JSON-RPC connection. Cloning gives another handle to the same
-/// connection; it closes when the last handle is dropped, when the reader
-/// ends, or on [`Peer::close`].
+/// connection; it closes when the last handle is dropped, on [`Peer::close`],
+/// or when the reader ends (a peer from [`Peer::serve`] stays open then, to
+/// write the answers it still owes).
 #[derive(Clone)]
 pub struct Peer {
     inner: Arc<Inner>,
@@ -272,6 +316,28 @@ impl Peer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::open(reader, writer, false)
+    }
+
+    /// Like [`Peer::start`], for the side that answers: when the reader ends
+    /// the receiver ends too, but the connection stays open, so the answers
+    /// to what was read just before can still be written, and notifications
+    /// with them. Nothing more can be asked of the other side from then on:
+    /// a request fails as closed. End with [`Peer::close`], then wait for
+    /// [`Peer::written`] before the process exits.
+    pub fn serve<R, W>(reader: R, writer: W) -> (Peer, mpsc::UnboundedReceiver<Incoming>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::open(reader, writer, true)
+    }
+
+    fn open<R, W>(reader: R, writer: W, linger: bool) -> (Peer, mpsc::UnboundedReceiver<Incoming>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (out, lines) = mpsc::unbounded_channel::<String>();
         let (incoming, received) = mpsc::unbounded_channel();
         let inner = Arc::new(Inner {
@@ -279,6 +345,9 @@ impl Peer {
             waiting: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             closed: CancellationToken::new(),
+            ended: CancellationToken::new(),
+            written: CancellationToken::new(),
+            linger,
         });
         tokio::spawn(write_lines(inner.clone(), lines, writer));
         tokio::spawn(read_lines(inner.clone(), reader, incoming));
@@ -293,20 +362,36 @@ impl Peer {
     /// waiting; the other side is not told (send the protocol's own cancel
     /// notification for that).
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.send_request(method, params)?.answer().await
+    }
+
+    /// Send a request without waiting for its answer: [`Sent::answer`] waits,
+    /// and [`Sent::id`] is the id it went out with, for a caller that may
+    /// have to tell the other side to stop working on it.
+    pub fn send_request(&self, method: &str, params: Value) -> Result<Sent, RpcError> {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let (answer, answered) = oneshot::channel();
+        // Waiting first, the checks after: an end or a close that comes
+        // before a check fails the request here, and one that comes after
+        // drains the map and answers "closed".
         self.inner.waiting().insert(id, answer);
-        let _forget = Forget {
-            inner: &self.inner,
+        let forget = Forget {
+            inner: self.inner.clone(),
             id,
         };
+        if self.inner.ended.is_cancelled() {
+            return Err(RpcError::closed());
+        }
         self.inner.send(&Frame::Request {
             id: json!(id),
             method: method.to_string(),
             params,
         })?;
-        // A close after this point drains the map and answers "closed".
-        answered.await.unwrap_or_else(|_| Err(RpcError::closed()))
+        Ok(Sent {
+            id,
+            answered,
+            _forget: forget,
+        })
     }
 
     /// Send a notification.
@@ -335,12 +420,31 @@ impl Peer {
     pub async fn closed(&self) {
         self.inner.closed.cancelled().await;
     }
+
+    /// Whether nothing more will be read: the reader ended, or the
+    /// connection closed.
+    pub fn is_ended(&self) -> bool {
+        self.inner.ended.is_cancelled()
+    }
+
+    /// Resolves once nothing more will be read. For a peer from
+    /// [`Peer::serve`] this comes before the close.
+    pub async fn ended(&self) {
+        self.inner.ended.cancelled().await;
+    }
+
+    /// Resolves once the connection is closed and what was queued before the
+    /// close has been written, or the writer failed.
+    pub async fn written(&self) {
+        self.inner.written.cancelled().await;
+    }
 }
 
 impl std::fmt::Debug for Peer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Peer")
             .field("closed", &self.is_closed())
+            .field("ended", &self.is_ended())
             .finish_non_exhaustive()
     }
 }
@@ -372,6 +476,7 @@ async fn write_lines<W>(
     }
     let _ = writer.shutdown().await;
     inner.shut();
+    inner.written.cancel();
 }
 
 async fn write_line<W>(writer: &mut W, line: &str) -> std::io::Result<()>
@@ -425,7 +530,14 @@ where
             }
         }
     }
-    inner.shut();
+    // The receiver ends before anyone can see `ended`, so whoever waits for
+    // the end finds nothing left to read.
+    drop(incoming);
+    if inner.linger {
+        inner.end();
+    } else {
+        inner.shut();
+    }
 }
 
 #[cfg(test)]
@@ -623,5 +735,169 @@ mod tests {
         // The other side reads the end of the stream and closes too.
         assert_eq!(right_in.recv().await, None);
         right.closed().await;
+        assert!(right.is_ended());
+    }
+
+    #[tokio::test]
+    async fn a_sent_request_names_its_id_and_takes_its_answer() {
+        let (left, _left_in, right, mut right_in) = pair();
+        let first = left.send_request("slow", json!(1)).unwrap();
+        let second = left.send_request("slow", json!(2)).unwrap();
+        assert_ne!(first.id, second.id);
+        for sent in [&first, &second] {
+            match right_in.recv().await {
+                Some(Incoming::Request { id, .. }) => assert_eq!(id, json!(sent.id)),
+                other => panic!("unexpected: {other:?}"),
+            }
+        }
+        // The id is enough to tell the other side to stop, and the answer
+        // still finds its request.
+        left.notify("cancel", json!({"id": second.id})).unwrap();
+        assert_eq!(
+            right_in.recv().await,
+            Some(Incoming::Notification {
+                method: "cancel".into(),
+                params: json!({"id": second.id})
+            })
+        );
+        right
+            .respond(json!(second.id), Err(RpcError::internal("stopped")))
+            .unwrap();
+        right.respond(json!(first.id), Ok(json!("done"))).unwrap();
+        assert_eq!(first.answer().await, Ok(json!("done")));
+        assert_eq!(second.answer().await.unwrap_err().message, "stopped");
+    }
+
+    #[tokio::test]
+    async fn a_sent_request_that_is_dropped_is_forgotten() {
+        let (left, _left_in, _right, _right_in) = pair();
+        let sent = left.send_request("slow", Value::Null).unwrap();
+        assert_eq!(left.inner.waiting().len(), 1);
+        drop(sent);
+        assert!(left.inner.waiting().is_empty());
+        // It does not keep the connection open either.
+        let held = left.send_request("slow", Value::Null).unwrap();
+        let inner = left.inner.clone();
+        drop(left);
+        assert!(inner.closed.is_cancelled());
+        assert_eq!(held.answer().await, Err(RpcError::closed()));
+    }
+
+    type ClientLines = tokio::io::Lines<BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>;
+    type ClientWrite = tokio::io::WriteHalf<tokio::io::DuplexStream>;
+
+    /// A serving peer on one end, and the bare stream of the other.
+    struct Served {
+        peer: Peer,
+        incoming: mpsc::UnboundedReceiver<Incoming>,
+        lines: ClientLines,
+        client: ClientWrite,
+    }
+
+    fn served() -> Served {
+        let (a, b) = tokio::io::duplex(64 * 1024);
+        let (a_read, a_write) = tokio::io::split(a);
+        let (b_read, b_write) = tokio::io::split(b);
+        let (peer, incoming) = Peer::serve(a_read, a_write);
+        Served {
+            peer,
+            incoming,
+            lines: BufReader::new(b_read).lines(),
+            client: b_write,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_serving_peer_answers_what_it_read_before_the_end() {
+        let Served {
+            peer,
+            mut incoming,
+            mut lines,
+            mut client,
+        } = served();
+        client
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"work\"}\n")
+            .await
+            .unwrap();
+        // The client has said all it will say; it still reads.
+        client.shutdown().await.unwrap();
+        let id = match incoming.recv().await {
+            Some(Incoming::Request { id, .. }) => id,
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(incoming.recv().await, None);
+        peer.ended().await;
+        assert!(peer.is_ended());
+        assert!(!peer.is_closed());
+
+        // Nothing can be asked of a side that has stopped sending.
+        assert_eq!(
+            peer.request("ask", Value::Null).await,
+            Err(RpcError::closed())
+        );
+        assert!(peer.inner.waiting().is_empty());
+        // What is owed can still be written.
+        peer.notify("progress", json!({"n": 1})).unwrap();
+        peer.respond(id, Ok(json!("done"))).unwrap();
+        peer.close();
+        peer.written().await;
+        assert_eq!(peer.notify("late", Value::Null), Err(RpcError::closed()));
+
+        let mut seen = Vec::new();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            seen.push(Frame::parse(&line).unwrap());
+        }
+        assert_eq!(
+            seen,
+            vec![
+                Frame::Notification {
+                    method: "progress".into(),
+                    params: json!({"n": 1})
+                },
+                Frame::Response {
+                    id: json!(5),
+                    result: Ok(json!("done"))
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_waiting_at_the_readers_end_fails_while_serving() {
+        let Served {
+            peer,
+            mut incoming,
+            mut lines,
+            mut client,
+        } = served();
+        let sent = peer.send_request("ask", Value::Null).unwrap();
+        // The request went out, so it is waiting; then the client stops.
+        assert!(lines.next_line().await.unwrap().is_some());
+        client.shutdown().await.unwrap();
+        assert_eq!(sent.answer().await, Err(RpcError::closed()));
+        assert_eq!(incoming.recv().await, None);
+        assert!(!peer.is_closed());
+        peer.notify("still here", Value::Null).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_close_is_an_end_and_writes_what_was_queued() {
+        let (left, _left_in, _right, mut right_in) = pair();
+        left.notify("last", Value::Null).unwrap();
+        left.close();
+        assert!(left.is_ended());
+        left.ended().await;
+        left.written().await;
+        assert_eq!(
+            right_in.recv().await,
+            Some(Incoming::Notification {
+                method: "last".into(),
+                params: Value::Null
+            })
+        );
+        assert_eq!(
+            left.send_request("ask", Value::Null).unwrap_err(),
+            RpcError::closed()
+        );
     }
 }
