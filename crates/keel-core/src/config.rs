@@ -314,7 +314,11 @@ impl KeelConfig {
         toml::from_str(text)
     }
 
-    /// `over`'s set fields replace this one's; its maps are merged, its keys winning.
+    /// `over`'s set fields replace this one's; its maps are merged, its keys
+    /// winning, and its lists come after this one's. A key a file leaves out
+    /// reads as its default, so inside a section only the keys that differ
+    /// from the default count as set: a project that names one key of
+    /// `[sandbox]` leaves the user's other keys as they are.
     pub fn merge(mut self, over: KeelConfig) -> KeelConfig {
         if over.model.is_some() {
             self.model = over.model;
@@ -333,28 +337,25 @@ impl KeelConfig {
         }
         self.providers.extend(over.providers);
         self.aliases.extend(over.aliases);
-        if over.context != ContextConfig::default() {
-            self.context = over.context;
-        }
+        let plain = ContextConfig::default();
+        set(
+            &mut self.context.compact_at,
+            over.context.compact_at,
+            plain.compact_at,
+        );
         self.permissions.allow.extend(over.permissions.allow);
         self.permissions.ask.extend(over.permissions.ask);
         self.permissions.deny.extend(over.permissions.deny);
         self.permissions.claude_settings &= over.permissions.claude_settings;
-        if over.sandbox != SandboxConfig::default() {
-            self.sandbox = over.sandbox;
-        }
+        self.sandbox.merge(over.sandbox);
         merge_hooks(&mut self.hooks, over.hooks);
         self.mcp_servers.extend(over.mcp_servers);
         self.extensions.dirs.extend(over.extensions.dirs);
         if over.extensions.listing_tokens != ExtensionsConfig::default().listing_tokens {
             self.extensions.listing_tokens = over.extensions.listing_tokens;
         }
-        if over.subagents != SubagentConfig::default() {
-            self.subagents = over.subagents;
-        }
-        if over.checkpoints != CheckpointConfig::default() {
-            self.checkpoints = over.checkpoints;
-        }
+        self.subagents.merge(over.subagents);
+        self.checkpoints.merge(over.checkpoints);
         for name in over.tools.extra {
             if !self.tools.extra.contains(&name) {
                 self.tools.extra.push(name);
@@ -416,6 +417,56 @@ impl KeelConfig {
             cfg = cfg.merge(if trusted { over } else { over.untrusted() });
         }
         Ok(cfg)
+    }
+}
+
+/// Take `over`'s value unless it is the default, which is also what a key
+/// that a file leaves out reads as.
+fn set<T: PartialEq>(mine: &mut T, over: T, plain: T) {
+    if over != plain {
+        *mine = over;
+    }
+}
+
+impl SandboxConfig {
+    fn merge(&mut self, over: Self) {
+        let plain = Self::default();
+        set(&mut self.enabled, over.enabled, plain.enabled);
+        set(&mut self.network, over.network, plain.network);
+        self.writable.extend(over.writable);
+    }
+}
+
+impl SubagentConfig {
+    fn merge(&mut self, over: Self) {
+        let plain = Self::default();
+        set(
+            &mut self.max_parallel,
+            over.max_parallel,
+            plain.max_parallel,
+        );
+        set(&mut self.max_depth, over.max_depth, plain.max_depth);
+        set(&mut self.model, over.model, plain.model);
+        set(
+            &mut self.report_chars,
+            over.report_chars,
+            plain.report_chars,
+        );
+        set(&mut self.max_turns, over.max_turns, plain.max_turns);
+    }
+}
+
+impl CheckpointConfig {
+    fn merge(&mut self, over: Self) {
+        let plain = Self::default();
+        set(&mut self.enabled, over.enabled, plain.enabled);
+        set(&mut self.max_files, over.max_files, plain.max_files);
+        set(&mut self.max_file_mb, over.max_file_mb, plain.max_file_mb);
+        set(
+            &mut self.max_total_mb,
+            over.max_total_mb,
+            plain.max_total_mb,
+        );
     }
 }
 
@@ -625,6 +676,46 @@ extra = ["MultiEdit", "ApplyPatch"]
         assert_eq!(merged.subagents.report_chars, 4000);
         assert_eq!(merged.tools.extra, ["MultiEdit", "ApplyPatch"]);
         assert_eq!(merged.tools.inline_tokens, 300);
+    }
+
+    #[test]
+    fn a_project_changes_only_the_keys_it_sets() {
+        let user = KeelConfig::parse(
+            r#"
+[sandbox]
+network = true
+writable = ["~/scratch"]
+
+[subagents]
+max_parallel = 3
+model = "haiku"
+
+[checkpoints]
+enabled = false
+"#,
+        )
+        .unwrap();
+        let project = KeelConfig::parse(
+            r#"
+[sandbox]
+writable = ["~/out"]
+
+[subagents]
+max_turns = 20
+
+[checkpoints]
+max_files = 500
+"#,
+        )
+        .unwrap();
+        let merged = user.merge(project);
+        assert!(merged.sandbox.enabled && merged.sandbox.network);
+        assert_eq!(merged.sandbox.writable, ["~/scratch", "~/out"]);
+        assert_eq!(merged.subagents.max_parallel, 3);
+        assert_eq!(merged.subagents.model.as_deref(), Some("haiku"));
+        assert_eq!(merged.subagents.max_turns, 20);
+        assert!(!merged.checkpoints.enabled);
+        assert_eq!(merged.checkpoints.max_files, 500);
     }
 
     #[test]
