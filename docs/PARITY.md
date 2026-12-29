@@ -66,7 +66,7 @@ main. *In work* is a package of the current round. *Planned* names its round in
 | | keel |
 |---|---|
 | Any provider, a local model by default, no account | Built |
-| A fixed prompt under 4,000 tokens | About 4,500 by keel's own count since this round's tools came in; the trim and its test are in work |
+| A fixed prompt under 4,000 tokens | Built: about 3,800 by keel's own count, a byte every three, in auto mode with the sandbox and 300 skills, and 3,900 with MCP servers; tests hold the sum and each part |
 | Tool calls a model wrote as text | Built |
 | Handoff notes without a model | Built, for compactions; handing on to a new session is planned, 6 |
 | Recall | Built |

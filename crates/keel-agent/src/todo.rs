@@ -59,16 +59,15 @@ impl Tool for TodoWriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "TodoWrite",
-            "Replace your todo list for the current task with the list given. Use it for \
-             work of three or more steps: write the steps down at the start, mark one \
-             in_progress before you begin it, and mark it completed as soon as it is \
-             done. Send the whole list each time; items left out are dropped.",
+            "Replaces your todo list with the one given. Use it for work of three or more \
+             steps: write the steps down at the start, mark one in_progress before you \
+             begin it, and mark it completed as soon as it is done. Send the whole list \
+             each time.",
             json!({
                 "type": "object",
                 "properties": {
                     "todos": {
                         "type": "array",
-                        "description": "The whole list, in order.",
                         "items": {
                             "type": "object",
                             "properties": {

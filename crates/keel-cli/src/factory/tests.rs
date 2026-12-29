@@ -266,6 +266,10 @@ async fn a_hook_that_says_no_stops_a_command_and_the_model_is_told_why() {
     assert_eq!(asked, "asked\n");
 }
 
+/// What `FindTool` and `CallTool` add once an MCP server has a tool: keel-mcp
+/// holds the two to it, and this lab has no server.
+const MCP_ROOM: u64 = 130;
+
 /// The fixed part of a request, counted the way the context engine counts:
 /// the system blocks and every tool's name, description and schema.
 fn fixed_tokens(request: &keel_core::provider::ModelRequest) -> (u64, u64) {
@@ -283,9 +287,11 @@ fn fixed_tokens(request: &keel_core::provider::ModelRequest) -> (u64, u64) {
 }
 
 #[tokio::test]
-#[ignore = "about 4,500 by keel's own count; on with the commit that trims the tools' words"]
 async fn the_first_request_stays_small_however_many_skills_there_are() {
-    let lab = Lab::new();
+    // As most sessions run: in auto mode, with commands in the sandbox. That
+    // is also the Bash tool and the environment block at their longest.
+    let lab = Lab::build(|_, _, flags| flags.no_sandbox = false);
+    lab.factory.assume_sandbox();
     for n in 0..300 {
         lab.write(
             &lab.config_dir.join(format!("skills/skill-{n:03}/SKILL.md")),
@@ -311,6 +317,13 @@ async fn the_first_request_stays_small_however_many_skills_there_are() {
     host.close().await;
 
     let request = &lab.model.requests()[0];
+    let bash = request.tools.iter().find(|tool| tool.name == "Bash");
+    let way_out = bash.and_then(|tool| tool.input_schema["properties"].get("unsandboxed"));
+    assert!(way_out.is_some(), "measured without the sandbox: {bash:?}");
+    let block = &request.system.last().unwrap().text;
+    assert!(block.contains("Permission mode: auto"), "{block}");
+    assert!(block.contains("sandboxed commands run"), "{block}");
+
     let (system, tools) = fixed_tokens(request);
     let mut each: Vec<(u64, String)> = request
         .tools
@@ -329,7 +342,7 @@ async fn the_first_request_stays_small_however_many_skills_there_are() {
         .collect();
     each.sort_by_key(|(tokens, _)| std::cmp::Reverse(*tokens));
     assert!(
-        system + tools < 4_000,
+        system + tools + MCP_ROOM < 4_000,
         "the prompt takes {system} tokens and the {} tools {tools}: {each:?}",
         request.tools.len()
     );

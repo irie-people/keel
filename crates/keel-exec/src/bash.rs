@@ -28,23 +28,15 @@ const CAPTURE_LIMIT: usize = 64 * 1024 * 1024;
 const PROGRESS_LINE_MAX: usize = 4096;
 
 const DESCRIPTION: &str = "\
-Run a shell command and return what it printed.
+Runs a shell command and returns what it printed and, when it failed, its \
+exit code.
 
 Each call starts a fresh shell in the working directory, so `cd`, `export` and \
-shell variables do not carry over to the next call; chain steps with `&&` in \
-one command, or pass absolute paths. Quote any path that may contain spaces. \
-Stdin is closed, so a command that waits for input gets end-of-file at once; \
+shell variables do not carry over; chain steps with `&&` in one command, or \
+pass absolute paths. Quote any path that may contain spaces. Stdin is closed: \
 pass flags that skip prompts.
 
-Prefer the dedicated tools to shell utilities: use Read instead of cat, head or \
-tail, Grep instead of grep or rg, Glob instead of find or ls patterns, and the \
-edit tools instead of sed or echo redirection.
-
-The result is stdout, then stderr under a [stderr] line, then [exit code N] \
-when the command failed. Output past 30 KB keeps its beginning and its end and \
-says how much was cut. A command that runs longer than `timeout` \
-(milliseconds; default 120000, at most 600000) is stopped, together with \
-everything it started.";
+Use Read, Grep, Glob and the edit tools in place of cat, grep, find and sed.";
 
 /// Added to the description while commands are sandboxed.
 const SANDBOX_NOTE: &str = "
@@ -182,12 +174,11 @@ impl Tool for BashTool {
             "type": "object",
             "properties": {
                 "command": {
-                    "type": "string",
-                    "description": "The command line to run."
+                    "type": "string"
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Milliseconds to allow; default 120000, at most 600000."
+                    "description": "Milliseconds before the command and all it started are stopped; default 120000, at most 600000."
                 },
                 "description": {
                     "type": "string",

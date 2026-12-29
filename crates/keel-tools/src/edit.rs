@@ -33,19 +33,17 @@ impl Tool for EditTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "Edit",
-            "Changes a file by replacing one exact piece of text with another. Read the file \
-             first: an edit to a file that was not read, or that changed since, is refused. \
-             old_string must match the file byte for byte, including spaces, tabs and line \
-             endings, and must appear exactly once; add surrounding lines until it does, or set \
-             replace_all to change every occurrence. Prefer this to Write for any change to an \
-             existing file. Give an absolute path when you can.",
+            "Changes a file by replacing one exact piece of text with another. The file must \
+             have been read in this session and not changed since. old_string must match the \
+             file byte for byte, spaces, tabs and line endings included, and appear exactly \
+             once: add surrounding lines until it does, or set replace_all.",
             json!({
                 "type": "object",
                 "properties": {
-                    "file_path": {"type": "string", "description": "Path of the file to change."},
+                    "file_path": {"type": "string"},
                     "old_string": {"type": "string", "description": "The exact text to replace."},
                     "new_string": {"type": "string", "description": "The text to put in its place."},
-                    "replace_all": {"type": "boolean", "description": "Replace every occurrence, not just a unique one."}
+                    "replace_all": {"type": "boolean", "description": "Replace every occurrence."}
                 },
                 "required": ["file_path", "old_string", "new_string"]
             }),

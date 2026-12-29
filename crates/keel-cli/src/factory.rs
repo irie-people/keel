@@ -166,6 +166,13 @@ impl Factory {
         &self.store
     }
 
+    /// Take commands for sandboxed without trying the sandbox: for a test
+    /// that reads what a model is sent and runs no command.
+    #[cfg(test)]
+    pub(crate) fn assume_sandbox(&self) {
+        let _ = self.sandbox_here.set(true);
+    }
+
     pub fn env(&self) -> &Env {
         &self.env
     }

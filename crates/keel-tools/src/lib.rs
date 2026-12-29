@@ -119,6 +119,32 @@ mod tests {
         assert_eq!(registry().specs(), registry().specs());
     }
 
+    /// By keel's own count, a byte every three. The six go out with every
+    /// request, so a word added to one is paid for by taking one out.
+    #[test]
+    fn the_six_tools_specs_fit_their_token_caps() {
+        let caps = [
+            ("Read", 205),
+            ("Write", 170),
+            ("Edit", 235),
+            ("Glob", 175),
+            ("Grep", 485),
+            ("LS", 145),
+        ];
+        let reg = registry();
+        assert_eq!(reg.len(), caps.len());
+        let over: Vec<String> = caps
+            .iter()
+            .filter_map(|(name, cap)| {
+                let spec = reg.get(name).expect("registered").spec();
+                let json = serde_json::to_string(&spec).expect("json");
+                let tokens = keel_core::util::estimate_tokens(&json);
+                (tokens > *cap).then(|| format!("{name}: {tokens} tokens, cap {cap}"))
+            })
+            .collect();
+        assert!(over.is_empty(), "{over:?}");
+    }
+
     #[test]
     fn register_extra_adds_only_what_is_named_and_returns_the_rest() {
         let cases: [(&[&str], &[&str], &[&str]); 4] = [

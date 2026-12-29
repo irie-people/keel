@@ -120,6 +120,19 @@ mod tests {
         assert!(properties.remove("run_in_background").is_some());
         let added = tokens(&bash) - tokens(&without);
         assert!(added <= 40, "run_in_background adds {added}");
+        let plain = tokens(&bash);
+        let mut boxed = keel_core::ToolRegistry::new();
+        let options = ExecOptions {
+            sandbox: Some(Sandbox::default()),
+            ..ExecOptions::default()
+        };
+        register_all(&mut boxed, options);
+        let boxed = boxed.get("Bash").expect("registered").spec();
+        let boxed = tokens(&serde_json::to_value(boxed).expect("json"));
+        assert!(
+            plain <= 310 && boxed <= 450,
+            "Bash is {plain}, and {boxed} in a sandbox"
+        );
         let output = tokens(&spec("BashOutput"));
         assert!(output <= 80, "BashOutput is {output}");
         let fetch = tokens(&spec("WebFetch"));

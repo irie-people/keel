@@ -130,28 +130,24 @@ impl Tool for GrepTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "Grep",
-            "Searches the text of files for a regular expression and reports where it occurs. \
-             By default it lists the files that contain a match, newest first; set output_mode \
-             to \"content\" to see the matching lines (with -A, -B or -C lines of context) or \
-             to \"count\" for the number of matches per file. Limit the search with path, with \
-             glob (such as \"*.rs\") or with type (such as \"py\"). Files hidden by .gitignore \
-             and binary files are skipped. Use it to find where something is used; to find a \
-             file by its name use Glob.",
+            "Searches the text of files for a regular expression. It lists the files with a \
+             match, newest first; output_mode changes that. Files hidden by .gitignore and \
+             binary files are skipped. To find a file by its name use Glob.",
             json!({
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "The regular expression to look for."},
+                    "pattern": {"type": "string"},
                     "path": {"type": "string", "description": "File or directory to search; the working directory by default."},
-                    "glob": {"type": "string", "description": "Only search files whose path matches this glob, such as *.rs."},
-                    "type": {"type": "string", "description": "Only search this kind of file: a language (rs, go, py, js, ts, md, toml, json, yaml, sh, swift) or an extension."},
-                    "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count"], "description": "What to report; files_with_matches by default."},
+                    "glob": {"type": "string", "description": "Only files whose path matches this glob, such as *.rs."},
+                    "type": {"type": "string", "description": "Only files of this kind: a language (rs, go, py, js, ts and the like) or any extension."},
+                    "output_mode": {"type": "string", "enum": ["files_with_matches", "content", "count"], "description": "content shows the matching lines, count the matches per file; files_with_matches by default."},
                     "-i": {"type": "boolean", "description": "Ignore case."},
-                    "-n": {"type": "boolean", "description": "Show line numbers in content mode; on by default."},
-                    "-A": {"type": "integer", "description": "Lines of context after each match (content mode)."},
-                    "-B": {"type": "integer", "description": "Lines of context before each match (content mode)."},
-                    "-C": {"type": "integer", "description": "Lines of context before and after each match (content mode)."},
+                    "-n": {"type": "boolean", "description": "Line numbers in content mode; on by default."},
+                    "-A": {"type": "integer", "description": "Lines shown after each match, in content mode."},
+                    "-B": {"type": "integer", "description": "Lines shown before each match."},
+                    "-C": {"type": "integer", "description": "Lines shown before and after each match."},
                     "head_limit": {"type": "integer", "description": "Show only the first N lines of output."},
-                    "multiline": {"type": "boolean", "description": "Let the pattern match across line breaks, with . matching a newline."}
+                    "multiline": {"type": "boolean", "description": "Let the pattern span lines; . matches a newline too."}
                 },
                 "required": ["pattern"]
             }),

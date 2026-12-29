@@ -33,17 +33,14 @@ impl Tool for ReadTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "Read",
-            "Reads a file from disk and returns its lines, each starting with its line number. \
-             Use it to look at a file before you change it: Edit and Write refuse a file that \
-             has not been read in this session. Give an absolute path when you can. A long file \
-             comes back in pieces of up to 2000 lines; the last line of a piece says which \
-             offset to ask for next, and offset and limit let you jump to a part. Very long \
-             lines are cut. Image files (png, jpg, gif, webp) are shown as pictures. It cannot \
-             read directories (use LS) or binary files.",
+            "Reads a file and returns its lines, each starting with its line number. A long \
+             file comes back in pieces of up to 2000 lines; the last line of a piece says \
+             which offset to ask for next. Very long lines are cut. Image files (png, jpg, \
+             gif, webp) are shown as pictures. For a directory use LS.",
             json!({
                 "type": "object",
                 "properties": {
-                    "file_path": {"type": "string", "description": "Path of the file to read."},
+                    "file_path": {"type": "string"},
                     "offset": {"type": "integer", "description": "First line to show, counting from 1."},
                     "limit": {"type": "integer", "description": "How many lines to show; 2000 at most by default."}
                 },

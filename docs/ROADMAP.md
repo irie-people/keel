@@ -62,7 +62,8 @@ keel's auto mode asks no model at all. Local sessions should be on keel by then.
 Most of the owner's sessions run a local model through Claude Code, whose prompt
 was made for another model. On one shared local server every prompt token is time
 for every session, so a small harness wins twice. Keel's fixed prompt and tools
-take about 3,000 tokens, instruction files aside; keep them under 4,000.
+take about 3,800 tokens by its own count, a byte every three, instruction files
+aside; tests keep them under 4,000.
 
 `tools/harness_bench.py` gives both harnesses the same tasks on the same local
 model. First pairs, 2026-12-29 (three easy tasks, one run each, on a busy

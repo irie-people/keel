@@ -28,15 +28,14 @@ impl Tool for WriteTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "Write",
-            "Creates a file with the content you give, or replaces a file completely. Missing \
-             parent directories are created. A file that already exists must have been read in \
-             this session and must not have changed since, or the write is refused. To change \
-             part of a file, use Edit instead: it sends less and cannot lose the rest. Give an \
-             absolute path when you can.",
+            "Creates a file with the content you give, or replaces a file completely; missing \
+             parent directories are created. A file that already exists must have been read \
+             in this session and not changed since. To change part of a file use Edit: it \
+             sends less and cannot lose the rest.",
             json!({
                 "type": "object",
                 "properties": {
-                    "file_path": {"type": "string", "description": "Path of the file to write."},
+                    "file_path": {"type": "string"},
                     "content": {"type": "string", "description": "The full new content of the file."}
                 },
                 "required": ["file_path", "content"]

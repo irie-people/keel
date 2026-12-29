@@ -1344,21 +1344,57 @@ fn environment_block_names_cwd_model_mode() {
     assert!(block.contains("Git repository: yes"));
 }
 
+const PROMPT_CAP: u64 = 660;
+const TODO_CAP: u64 = 245;
+const BLOCK_CAP: u64 = 135;
+
 #[test]
 fn base_system_prompt_is_plain_and_complete() {
     let prompt = base_system_prompt();
     let lines = prompt.lines().count();
-    assert!((25..=80).contains(&lines), "{lines} lines");
-    for needle in [
-        "keel",
-        "Read a file before you edit",
-        "fresh shell",
-        "30 KB",
-        "AGENTS.md",
-    ] {
+    assert!((15..=60).contains(&lines), "{lines} lines");
+    for needle in ["keel", "Read a file before you edit", "30 KB", "AGENTS.md"] {
         assert!(prompt.contains(needle), "missing {needle:?}");
     }
     assert!(prompt.is_ascii(), "no emoji or fancy characters");
+}
+
+/// What this crate adds to every request has budgets of its own, by keel's
+/// count of a byte every three: a word added here is paid for here, and not
+/// first noticed in the sum the command line checks.
+#[test]
+fn the_prompt_the_block_and_the_todo_tool_stay_in_their_budgets() {
+    let prompt = util::estimate_tokens(&base_system_prompt());
+    let todo = serde_json::to_string(&TodoWriteTool::new().spec()).unwrap();
+    let todo = util::estimate_tokens(&todo);
+    // The block at its longest: every mode, with a sandbox and without.
+    let cwd = std::path::Path::new("/home/alice/projects/a-project-with-a-long-name");
+    let modes = [
+        PermissionMode::Default,
+        PermissionMode::AcceptEdits,
+        PermissionMode::Auto,
+        PermissionMode::Plan,
+        PermissionMode::BypassPermissions,
+    ];
+    let block = modes
+        .iter()
+        .flat_map(|mode| [(*mode, true), (*mode, false)])
+        .map(|(mode, sandboxed)| {
+            let model = "anthropic/claude-opus-5-5";
+            util::estimate_tokens(&environment_block(
+                cwd,
+                model,
+                mode,
+                sandboxed,
+                "2026-12-29",
+            ))
+        })
+        .max()
+        .unwrap_or_default();
+    assert!(
+        prompt <= PROMPT_CAP && todo <= TODO_CAP && block <= BLOCK_CAP,
+        "the base prompt takes {prompt} tokens, TodoWrite {todo}, the block at its longest {block}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

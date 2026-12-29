@@ -29,16 +29,13 @@ impl Tool for GlobTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "Glob",
-            "Finds files by name pattern, such as \"**/*.rs\" or \"src/**/test_*.py\", and \
-             lists them newest first, up to 100. The pattern is matched against each file's \
-             path below the search directory, so \"*.rs\" means only the top level and \
-             \"**/*.rs\" means every level. Files hidden by .gitignore are skipped. Use it when \
-             you know part of a file's name; to search inside files use Grep, and to see one \
-             directory use LS.",
+            "Finds files by a glob on their path below the search directory and lists them \
+             newest first, up to 100: \"*.rs\" matches the top level only, \"**/*.rs\" every \
+             level. Files hidden by .gitignore are skipped. To search inside files use Grep.",
             json!({
                 "type": "object",
                 "properties": {
-                    "pattern": {"type": "string", "description": "The glob to match, relative to the search directory."},
+                    "pattern": {"type": "string", "description": "The glob, such as src/**/test_*.py."},
                     "path": {"type": "string", "description": "Directory to search; the working directory by default."}
                 },
                 "required": ["pattern"]

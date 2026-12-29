@@ -28,19 +28,17 @@ impl Tool for LsTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "LS",
-            "Lists the entries of one directory, sorted by name, with a slash after each \
-             subdirectory. The first line is the directory's absolute path. It looks one level \
-             deep only. Pass ignore globs, such as \"*.o\", to hide entries by name. Use it to \
-             learn a project's layout; to find files by pattern use Glob, and to see a file's \
-             content use Read.",
+            "Lists the entries of one directory, one level deep, sorted by name, with a slash \
+             after each subdirectory. The first line is the directory's absolute path. To find \
+             files by pattern use Glob.",
             json!({
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "The directory to list."},
+                    "path": {"type": "string"},
                     "ignore": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Globs of entry names to leave out."
+                        "description": "Globs of entry names to leave out, such as *.o."
                     }
                 },
                 "required": ["path"]
