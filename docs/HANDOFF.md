@@ -277,6 +277,20 @@ Seatbelt sandbox (`Sandbox`), keel-core the `PermissionPolicy` and `PathGuard`
 traits they plug into. The order of what is left is in docs/ROADMAP.md, which
 wins over the lists here.
 
+State on the evening of 2026-12-29 (round two of the swarm: twelve agents,
+each reviewed by another, and the lead): no crate is a stub any more.
+keel-policy, keel-mcp (client and server) and keel-swarm (`Task`, worktrees)
+are written. Of what the list of 2026-12-21 calls missing, all is there but
+the ratatui viewport of row 12: keel-tui is still the line editor and
+renderer, with a new look. Three crates were added under the same rule,
+keel-core and external crates only: keel-hooks (the hook table and its
+runner), keel-acp (the Agent Client Protocol server behind `keel acp`) and
+keel-checkpoint (checkpoints and rewind). Row 7 of the table gave checkpoints
+to keel-store and a temporary index; as built, the copies are in a git
+repository of keel's own, keel lists the project itself, and no git it starts
+is told of the project. keel-cli wires the other sixteen crates. What a user
+gets is in docs/PARITY.md and [docs/guide](guide/README.md).
+
 Wave 2, after integration: an eval runner (keel vs. Claude Code vs. others on
 the same tasks), a daemon with resumable streams (sequence numbers, `after`,
 snapshot fallback, 20 s heartbeats: the T3 Code patterns in the
