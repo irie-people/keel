@@ -117,5 +117,6 @@ builds gentle: `CARGO_BUILD_JOBS=4 nice -n 10 cargo ...`.
 
 ## Licence
 
-MIT OR Apache-2.0, as `Cargo.toml` declares. Licence files follow once the
-holder is named.
+Copyright 2026 Irie People. Under either the [MIT licence](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), as you choose. The crates it builds on, and
+their licences, are in [THIRD_PARTY.md](THIRD_PARTY.md).

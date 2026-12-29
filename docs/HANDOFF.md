@@ -115,7 +115,7 @@ Done (since the audit of 2026-12-13 it compiles, clippy is clean with
   trait, `complete()`, `ModelRef`, `default_aliases()`, `ProviderRegistry`
   (`resolve("opus" | "provider/model" | "bare-model")`).
 
-Written on 2026-12-14 (commit d9a7493, frozen since: every crate below
+Written on 2026-12-14 (commit dc5740c, frozen since: every crate below
 compiles against it) with these shapes, which the lead planned before the
 swarm started. The code is the reference where it differs from a line here;
 `hooks.rs`, `subagent.rs` and `host.rs` are still to write, with keel-policy,
@@ -232,8 +232,7 @@ the target dir is warm; `AGENTS.md` (+ `CLAUDE.md` pointing to it),
 `THIRD_PARTY.md` (name, version, date, licence, source and use of each direct
 crate), `README.md`.
 
-Still to do: `docs/DESIGN.md`; the first commit, when the owner asks; the
-licence files, once the owner names the holder.
+Still to do: `docs/DESIGN.md`.
 
 ## 4. Crates and the 12 agents
 
