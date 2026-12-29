@@ -33,6 +33,24 @@ use. In this order:
 4. **A hive:** a small shared record for agents that work together (round 8).
 5. **The switch** (round 9), one kind of session at a time.
 
+And through all of it, **beauty**. The owner, the same day: "i think making it
+pretty should be a foundational aspect of keel". So it is part of done, in every
+round, not a coat of paint after the last one:
+
+- One look with Irie. Colours, spacing and rules come from
+  [Roots](https://github.com/irie-people/roots), the design library Irie's clients
+  draw from, in its palettes, light and dark. A colour lives in one theme file of
+  keel's, never in the code that prints.
+- Calm. Few colours, and red only where keel needs you or something failed.
+  Colour never says a thing alone: a mark or a word says it too.
+- What the agent says stands out; what it did is quieter; the details are one key
+  away. Markdown, code and diffs are set as they are meant to be read.
+- Nothing jumps, flickers or scrolls away under your eyes.
+- Plain where it must be: whole with `NO_COLOR`, in 16 colours, at 60 columns, for
+  a screen reader and in a pipe.
+- Shown, not claimed. Every screen has a picture made from a fixed session, in
+  light and dark, and a change to how keel looks comes with its pictures.
+
 There is a date. Claude Code's auto mode asks a model before each command. On a
 local model that check is a prompt of about 40,000 tokens on the same server, and
 from 16 February 2027 Claude Code no longer sends it for models that are not
@@ -87,10 +105,13 @@ on the same model.
 4. **Many hands.** The Task tool, subagents in worktrees, a model per role.
    Checkpoints per turn under hidden refs, rewind, and review to pull request.
    From T3 Code and Claude Code.
-5. **A pleasure to use.** The real terminal UI: a command palette, a model
-   switch in mid-session that keeps the conversation, a notification when keel
-   waits for an answer and its window is not in front, a permission prompt that
-   does not cover what it is about. From Crush.
+5. **A pleasure to use.** The real terminal UI. First its look, by the rules
+   above: the theme from Roots, the pictures, then the prompt, tool lines, diffs
+   and the permission question. Then a command palette, a model switch in
+   mid-session that keeps the conversation, a notification when keel waits for an
+   answer and its window is not in front, a permission prompt that does not cover
+   what it is about. The last four from Crush. It starts as soon as the command
+   line is wired, beside rounds 6 and 7, not after them.
 
 6. **Nothing lost between contexts.** From Irie, measured there.
    - *A handoff note made without a model:* the user's messages word for word,
