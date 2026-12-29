@@ -3,12 +3,19 @@
 //! [`FileStore`] writes one JSONL file per session: the first line is
 //! `{"meta": ...}`, every later line is one persisted [`Event`]. The files are
 //! small and appended to in whole batches, so plain std file I/O is used.
+//!
+//! The logs are the truth. `search` keeps a full-text index beside them
+//! (`index-v1.sqlite`) that can be deleted at any time; appending never touches it.
 #![forbid(unsafe_code)]
+
+mod fork;
+mod index;
+mod tail;
 
 use async_trait::async_trait;
 use keel_core::event::{Event, EventKind};
-use keel_core::ids::SessionId;
-use keel_core::store::{SessionMeta, SessionStore, StoreError};
+use keel_core::ids::{Seq, SessionId};
+use keel_core::store::{SearchHit, SessionMeta, SessionStore, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -114,34 +121,36 @@ impl SessionStore for FileStore {
     async fn load(&self, id: &SessionId) -> Result<(SessionMeta, Vec<Event>), StoreError> {
         let path = self.path_of(id);
         let bytes = fs::read(&path).map_err(|e| open_error(id, e))?;
-        let text = String::from_utf8_lossy(&bytes);
-        let ends_clean = text.ends_with('\n');
-        let lines: Vec<&str> = text.split_terminator('\n').collect();
+        let lines: Vec<&[u8]> = bytes.split_inclusive(|&b| b == b'\n').collect();
         let Some(first) = lines.first() else {
             return Err(corrupt(&path, "the file is empty"));
         };
-        let meta = parse_meta(&path, first)?;
+        let meta = parse_meta(&path, String::from_utf8_lossy(first).trim_end())?;
         let mut events = Vec::with_capacity(lines.len());
-        // Byte length of the good prefix, for truncating a torn tail.
-        let mut good_len = first.len() + 1;
-        let mut torn = false;
+        // Where the torn tail starts, when there is one.
+        let mut cut = None;
+        let mut start = first.len();
         for (i, line) in lines.iter().enumerate().skip(1) {
-            match serde_json::from_str::<Event>(line) {
-                Ok(event) => {
-                    events.push(event);
-                    good_len += line.len() + 1;
-                }
-                Err(_) if i + 1 == lines.len() => {
-                    torn = true;
+            let last = i + 1 == lines.len();
+            if last && tail::is_torn(line) {
+                cut = Some(start);
+                break;
+            }
+            start += line.len();
+            match serde_json::from_str::<Event>(&String::from_utf8_lossy(line)) {
+                Ok(event) => events.push(event),
+                // A newer keel's line: not ours to read, and not ours to cut.
+                Err(e) if tail::is_json(line) => {
+                    tracing::warn!("{}: skipping line {}: {e}", path.display(), i + 1);
                 }
                 Err(e) => return Err(corrupt(&path, format!("line {}: {e}", i + 1))),
             }
         }
-        if torn {
+        if let Some(cut) = cut {
             let file = OpenOptions::new().write(true).open(&path)?;
-            file.set_len(good_len as u64)?;
+            file.set_len(cut as u64)?;
             file.sync_data()?;
-        } else if !ends_clean {
+        } else if !bytes.ends_with(b"\n") {
             // A whole last line that lost only its newline: restore it so the
             // next append starts on its own line.
             let mut file = OpenOptions::new().append(true).open(&path)?;
@@ -176,9 +185,37 @@ impl SessionStore for FileStore {
         Ok(out)
     }
 
+    async fn load_after(&self, id: &SessionId, after: Seq) -> Result<Vec<Event>, StoreError> {
+        let (store, id) = (self.clone(), id.clone());
+        blocking(move || tail::load_after(&store, &id, after)).await
+    }
+
+    async fn fork(&self, id: &SessionId, before: Option<Seq>) -> Result<SessionMeta, StoreError> {
+        let (store, id) = (self.clone(), id.clone());
+        blocking(move || fork::fork(&store, &id, before)).await
+    }
+
+    async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, StoreError> {
+        let (dir, query) = (self.dir.clone(), query.to_string());
+        blocking(move || {
+            index::search(&dir, &query, limit)
+                .map_err(|e| StoreError::Io(format!("search index: {e}")))
+        })
+        .await
+    }
+
     fn transcript_path(&self, id: &SessionId) -> Option<PathBuf> {
         Some(self.path_of(id))
     }
+}
+
+/// Runs file and SQLite work off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, StoreError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| StoreError::Io(e.to_string()))?
 }
 
 fn read_header(path: &Path) -> Result<SessionMeta, StoreError> {
