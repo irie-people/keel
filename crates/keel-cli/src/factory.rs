@@ -235,8 +235,9 @@ impl Factory {
         if let Some((_, providers)) = kept.iter().find(|(k, _)| *k == key) {
             return Ok((config, providers.clone()));
         }
-        let providers =
-            Arc::new(crate::providers::providers(&config).map_err(|e| failed(format!("{e:#}")))?);
+        let providers = crate::providers::providers(&config, &self.env.data_dir)
+            .map_err(|e| failed(format!("{e:#}")))?;
+        let providers = Arc::new(providers);
         if kept.len() >= PROVIDER_SETS {
             kept.remove(0);
         }
@@ -454,8 +455,12 @@ impl Factory {
             .sandbox_here
             .get_or_init(keel_exec::sandbox_available)
             .await;
-        let access = access::build(&place, &config, &self.flags, closed, sandbox_here)
+        let mut access = access::build(&place, &config, &self.flags, closed, sandbox_here)
             .map_err(HostError::Failed)?;
+        if let Some(sandbox) = &mut access.sandbox {
+            // Sessions, checkpoints and the config are keel's to write.
+            sandbox.closed = vec![self.env.data_dir.clone(), self.env.config_dir.clone()];
+        }
         notes.extend(access.notes.iter().cloned());
         let sandboxed = access.sandbox.is_some();
         if !sandboxed && mode == PermissionMode::Auto {

@@ -4,8 +4,9 @@ use anyhow::{Context as _, bail};
 use keel_anthropic::AnthropicProvider;
 use keel_core::provider::{ModelInfo, ModelRef, Provider, ProviderRegistry};
 use keel_core::{KeelConfig, ProviderConfig};
-use keel_openai::{OllamaProvider, OpenAiProvider, TextCalls};
+use keel_openai::{DEFAULT_OLLAMA_AT_ONCE, OllamaProvider, OpenAiProvider, TextCalls, with_line};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 /// The providers from the config, the two defaults always present.
@@ -45,7 +46,9 @@ fn on_this_machine(base_url: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
-pub fn providers(config: &KeelConfig) -> anyhow::Result<Providers> {
+/// The providers `config` names. `data_dir` is keel's data folder, where every
+/// keel on this machine waits in one line for a local server.
+pub fn providers(config: &KeelConfig, data_dir: &Path) -> anyhow::Result<Providers> {
     keel_anthropic::install_crypto_provider();
     let mut registry = ProviderRegistry::new("anthropic");
     let mut ollamas = BTreeMap::new();
@@ -71,27 +74,34 @@ pub fn providers(config: &KeelConfig) -> anyhow::Result<Providers> {
             base_url: None,
             num_ctx: None,
             think: None,
+            at_once: None,
         });
     for (name, cfg) in &configs {
         let provider: Arc<dyn Provider> = match cfg {
             ProviderConfig::Anthropic { .. } => Arc::new(
                 AnthropicProvider::new(name, cfg).with_context(|| format!("provider {name}"))?,
             ),
-            ProviderConfig::Ollama { .. } => {
+            ProviderConfig::Ollama { at_once, .. } => {
                 let p = Arc::new(
                     OllamaProvider::new(name, cfg).with_context(|| format!("provider {name}"))?,
                 );
                 ollamas.insert(name.clone(), Arc::clone(&p));
                 local.insert(name.clone());
-                Arc::new(TextCalls::new(p))
+                let url = p.base_url().to_string();
+                let places = at_once.unwrap_or(DEFAULT_OLLAMA_AT_ONCE);
+                Arc::new(TextCalls::new(with_line(p, &url, places, data_dir)))
             }
-            ProviderConfig::OpenAiCompat { base_url, .. } => {
+            ProviderConfig::OpenAiCompat {
+                base_url, at_once, ..
+            } => {
                 if on_this_machine(base_url) {
                     local.insert(name.clone());
                 }
-                Arc::new(TextCalls::new(Arc::new(
+                let p = Arc::new(
                     OpenAiProvider::new(name, cfg).with_context(|| format!("provider {name}"))?,
-                )))
+                );
+                let places = at_once.unwrap_or(0);
+                Arc::new(TextCalls::new(with_line(p, base_url, places, data_dir)))
             }
         };
         registry.register(provider);
@@ -196,7 +206,8 @@ mod tests {
 
     #[test]
     fn the_two_defaults_are_always_there() {
-        let all = providers(&KeelConfig::default()).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let all = providers(&KeelConfig::default(), data.path()).unwrap();
         let names: Vec<&str> = all.registry.names().collect();
         assert_eq!(names, ["anthropic", "ollama"]);
         assert!(all.local.contains("ollama"));

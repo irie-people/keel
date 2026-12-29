@@ -29,8 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How many requests a local Ollama server answers at once when the config
-/// names none. Ollama itself serves four in parallel; asking it for more only
-/// makes every request slower.
+/// names none. Past its own number (`OLLAMA_NUM_PARALLEL`) Ollama makes
+/// requests wait, and they run into their time limit there.
 pub const DEFAULT_OLLAMA_AT_ONCE: usize = 4;
 
 /// The wait before a retry for a free place: [`MIN_WAIT`], and up to
@@ -75,7 +75,9 @@ impl Line {
     /// request of its own.
     pub fn new(inner: Arc<dyn Provider>, data_dir: &Path, base_url: &str, places: usize) -> Self {
         let folder = (places > 0).then(|| {
-            let folder = data_dir.join("lines").join(safe_name(base_url));
+            let folder = data_dir
+                .join("lines")
+                .join(safe_name(base_url.trim_end_matches('/')));
             match std::fs::create_dir_all(&folder) {
                 Ok(()) => Some(folder),
                 Err(error) => {
@@ -255,7 +257,9 @@ fn try_place(folder: &Path, n: usize) -> std::io::Result<Option<Place>> {
         Err(TryLockError::Error(error)) => return Err(error),
     }
     // Who holds it, so that a person looking at the line can see. Not worth
-    // stopping for if it does not write.
+    // stopping for if it does not write. The last holder's goes first: a
+    // shorter number would leave the end of a longer one.
+    let _ = file.set_len(0);
     let _ = file.write_all(std::process::id().to_string().as_bytes());
     Ok(Some(Place { path, file }))
 }

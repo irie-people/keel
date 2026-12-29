@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 pub use bash::BashTool;
 pub use bash_output::BashOutputTool;
-pub use sandbox::{Sandbox, available as sandbox_available};
+pub use sandbox::{ProjectCopy, Sandbox, available as sandbox_available};
 pub use shells::{ShellInfo, Shells};
 pub use web::WebFetchTool;
 

@@ -384,3 +384,130 @@ fn git_config_pairs_are_added_after_the_users_own() {
         ]
     );
 }
+
+/// Real git, in the real sandbox: a subagent's copy of the project takes its
+/// commits, and leaves everything else in the shared git folder alone. keel's
+/// own folder is closed, though the copy lies in it.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn bash_sandbox_keeps_a_copy_out_of_the_project_and_keels_folder() {
+    if !crate::sandbox_available().await {
+        return; // Already inside a sandbox, which allows no second one.
+    }
+    // Not a temp folder: those are open to every command.
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/sandbox-test");
+    std::fs::create_dir_all(&base).expect("base");
+    let home = tempfile::tempdir_in(&base).expect("home");
+    let home = home.path().canonicalize().expect("canonical");
+    let (project, state) = (home.join("project"), home.join("up/share/keel"));
+    let copy = state.join("worktrees/w");
+    std::fs::create_dir_all(state.join("sessions")).expect("state");
+    std::fs::create_dir_all(&project).expect("project");
+    std::fs::write(state.join("sessions/s.jsonl"), "kept").expect("session");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=alice",
+                "-c",
+                "user.email=alice@example.com",
+            ])
+            .args(args)
+            .current_dir(&project)
+            .output()
+            .expect("git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&["branch", "other"]);
+    let at = copy.display().to_string();
+    git(&["worktree", "add", "-q", "--detach", &at]);
+    let before = git(&["for-each-ref"]);
+    let shared = project.join(".git");
+    let own = shared.join("worktrees/w");
+
+    let sandboxed = |sandbox: Sandbox| {
+        BashTool::new(ExecOptions {
+            shell: Some(PathBuf::from("/bin/sh")),
+            sandbox: Some(sandbox),
+            ..ExecOptions::default()
+        })
+    };
+    let in_copy = sandboxed(Sandbox {
+        home: home.clone(),
+        closed: vec![state.clone()],
+        copy: Some(crate::ProjectCopy {
+            top: copy.clone(),
+            git: Some((shared.clone(), own.clone())),
+        }),
+        ..Sandbox::default()
+    });
+    let ctx = test_tool_context(&copy);
+    let sh = async |command: &str| run(&in_copy, json!({ "command": command }), &ctx).await;
+    let named = "git -c user.name=alice -c user.email=alice@example.com";
+
+    for command in [
+        format!("echo x > new.txt && git add new.txt && {named} commit -q -m two"),
+        "git status --short && git diff HEAD~1 --stat".to_string(),
+        format!("echo y > new.txt && {named} commit -q -am three && git reset -q --hard HEAD~1"),
+        format!("{named} commit -q --amend -m again"),
+    ] {
+        let out = sh(&command).await;
+        assert!(!out.is_error, "{command}: {}", out.text_content());
+    }
+
+    let (shared, own, state) = (shared.display(), own.display(), state.display());
+    for command in [
+        "git branch -f main HEAD".to_string(),
+        "git update-ref refs/heads/other HEAD".to_string(),
+        "git branch new".to_string(),
+        "git tag new".to_string(),
+        "git branch -D other".to_string(),
+        "git pack-refs --all".to_string(),
+        format!("echo z > new.txt && {named} stash"),
+        format!("echo 'ref: refs/heads/other' > {shared}/HEAD"),
+        format!("rm -f {shared}/index; echo x > {shared}/index"),
+        format!("echo x > {shared}/config"),
+        format!("mkdir -p {shared}/hooks && echo x > {shared}/hooks/pre-commit"),
+        format!("mkdir -p {shared}/objects/info && echo /x > {shared}/objects/info/alternates"),
+        format!("mv {shared}/objects {shared}/objects2"),
+        format!("mv {own} {own}2"),
+        format!("echo /x > {own}/commondir"),
+        format!("echo /x > {own}/gitdir"),
+        format!("echo x > {}/out.txt", project.display()),
+        format!("echo x > {state}/sessions/s.jsonl"),
+        format!("echo x > {state}/new"),
+        format!("mkdir {state}/worktrees/other"),
+        format!("mv {state} {state}2"),
+        format!("mv {0}/up {0}/up2", home.display()),
+        // The copy's `.git` file is not asked where the shared folder is.
+        format!("echo 'gitdir: {shared}' > .git; echo x > {shared}/description"),
+    ] {
+        let out = sh(&command).await;
+        assert!(out.is_error, "{command}: {}", out.text_content());
+    }
+    assert_eq!(git(&["for-each-ref"]), before);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+
+    // Work in a folder that holds keel's own does not open it.
+    let above = sandboxed(Sandbox {
+        home: home.join("elsewhere"),
+        closed: vec![home.join("up/share/keel")],
+        ..Sandbox::default()
+    });
+    let ctx = test_tool_context(&home.join("up"));
+    let sh = async |command: &str| run(&above, json!({ "command": command }), &ctx).await;
+    assert!(!sh("echo x > fine.txt").await.is_error);
+    for command in [
+        "echo x > share/keel/sessions/s.jsonl",
+        "mv share/keel k",
+        "mv share s",
+        "rm -rf share",
+    ] {
+        assert!(sh(command).await.is_error, "{command}");
+    }
+    let kept = std::fs::read_to_string(home.join("up/share/keel/sessions/s.jsonl"));
+    assert_eq!(kept.expect("session"), "kept");
+}

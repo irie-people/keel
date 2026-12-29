@@ -35,10 +35,29 @@ pub struct Sandbox {
     pub unreadable: Vec<String>,
     /// Regular expressions of paths they may not write.
     pub unwritable: Vec<String>,
+    /// Folders they may never write, wherever they work: keel's own. The copy
+    /// a subagent works in is the one part that stays open.
+    pub closed: Vec<PathBuf>,
+    /// The copy of the project they work in, for a subagent that has its own.
+    pub copy: Option<ProjectCopy>,
     /// Whether they may reach the network. This machine's own ports always answer.
     pub network: bool,
     /// The user's home: working there, or above it, opens nothing to writes.
     pub home: PathBuf,
+}
+
+/// A subagent's own copy of the project: a git worktree, not on a branch. To
+/// commit there takes git's objects and the worktree's own git folder, so that
+/// is all of the shared git folder its commands may write: the project's
+/// branches, its stash, its `HEAD` and its index stay as they are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectCopy {
+    /// Its top folder.
+    pub top: PathBuf,
+    /// The git folder it shares with the project, and its own one in there.
+    /// Read when the session starts, since the copy's `.git` file, which names
+    /// them, is the subagent's to change.
+    pub git: Option<(PathBuf, PathBuf)>,
 }
 
 /// Whether commands can be sandboxed here: macOS, and not inside another
@@ -82,10 +101,44 @@ impl Sandbox {
         if !real(&self.home).starts_with(&here) {
             open.push(here);
         }
-        open.extend(git_dir(cwd));
+        if self.copy.is_none() {
+            open.extend(git_dir(cwd));
+        }
         open.extend(self.writable.iter().cloned());
         for dir in open {
             let _ = writeln!(p, "(allow file-write* (subpath {}))", quoted(&real(&dir)));
+        }
+        for dir in &self.closed {
+            deny_folder(&mut p, &real(dir));
+        }
+        if let Some(copy) = &self.copy {
+            if let Some((shared, own)) = &copy.git {
+                let (shared, own) = (real(shared), real(own));
+                deny_folder(&mut p, &shared);
+                let objects = shared.join("objects");
+                for dir in [&objects, &own] {
+                    let _ = writeln!(p, "(allow file-write* (subpath {}))", quoted(dir));
+                }
+                // Where git finds more objects, and what ties the worktree to
+                // the project and to its settings.
+                let _ = writeln!(
+                    p,
+                    "(deny file-write* (subpath {}))",
+                    quoted(&objects.join("info"))
+                );
+                for name in ["gitdir", "commondir", "config.worktree"] {
+                    let _ = writeln!(
+                        p,
+                        "(deny file-write* (literal {}))",
+                        quoted(&own.join(name))
+                    );
+                }
+                for dir in [&objects, &own] {
+                    let _ = writeln!(p, "(deny file-write-unlink (literal {}))", quoted(dir));
+                }
+            }
+            let top = quoted(&real(&copy.top));
+            let _ = writeln!(p, "(allow file-write* (subpath {top}))");
         }
         // Files that run or grant something later: not for a command to change.
         p.push_str("(deny file-write* (regex #\"/[.]git/(hooks|config)(/.*)?$\"))\n");
@@ -164,6 +217,20 @@ const NESTED: &str = "\n[this ran in the sandbox, and the command tried to start
 const WAY_OUT: &str = "\n[this ran in the sandbox: writes only in the working directory and temp \
      folders, no network. If the task truly needs more, call Bash again with \"unsandboxed\": \
      true, which asks the user]";
+
+/// Close `dir` to writes, and keep each folder above it from being moved: a
+/// command could otherwise move one aside, change what is inside and move it
+/// back.
+fn deny_folder(profile: &mut String, dir: &Path) {
+    let _ = writeln!(profile, "(deny file-write* (subpath {}))", quoted(dir));
+    for above in dir.ancestors().skip(1) {
+        let _ = writeln!(
+            profile,
+            "(deny file-write-unlink (literal {}))",
+            quoted(above)
+        );
+    }
+}
 
 fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())

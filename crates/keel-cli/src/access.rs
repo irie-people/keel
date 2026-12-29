@@ -6,7 +6,7 @@ use crate::factory::Flags;
 use keel_core::permission::{Decision, PermissionPolicy, PolicyCall};
 use keel_core::tool::AccessKind;
 use keel_core::{KeelConfig, util};
-use keel_exec::Sandbox;
+use keel_exec::{ProjectCopy, Sandbox};
 use keel_policy::{RuleList, RulePolicy, Sources};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +30,8 @@ pub struct OwnCopy {
     pub trees: PathBuf,
     /// The git folder the copy shares with the project.
     pub common: Option<PathBuf>,
+    /// The copy's own folder in there.
+    pub own: Option<PathBuf>,
 }
 
 impl OwnCopy {
@@ -40,19 +42,24 @@ impl OwnCopy {
         let cwd = util::real(cwd);
         let name = cwd.strip_prefix(&trees).ok()?.components().next()?;
         let top = trees.join(name);
-        let common = shared_git(&top);
-        Some(Self { top, trees, common })
+        let (common, own) = shared_git(&top).unzip();
+        Some(Self {
+            top,
+            trees,
+            common,
+            own,
+        })
     }
 }
 
 /// The git folder a worktree at `top` shares with the repository it came
 /// from: its `.git` file names its own folder there, whose `commondir` names
-/// the shared one.
-fn shared_git(top: &Path) -> Option<PathBuf> {
+/// the shared one. Both, the shared one first.
+fn shared_git(top: &Path) -> Option<(PathBuf, PathBuf)> {
     let text = std::fs::read_to_string(top.join(".git")).ok()?;
     let own = util::real(&top.join(text.trim().strip_prefix("gitdir:")?.trim()));
     let common = std::fs::read_to_string(own.join("commondir")).ok()?;
-    Some(util::real(&own.join(common.trim())))
+    Some((util::real(&own.join(common.trim())), own))
 }
 
 /// Where a session is.
@@ -172,6 +179,11 @@ pub fn build(
             writable,
             unreadable: rules.unreadable(),
             unwritable: rules.unwritable(),
+            closed: Vec::new(),
+            copy: place.copy.map(|copy| ProjectCopy {
+                top: copy.top.clone(),
+                git: copy.common.clone().zip(copy.own.clone()),
+            }),
             network: config.sandbox.network,
             home: place.home.to_path_buf(),
         }
@@ -314,6 +326,7 @@ mod tests {
         assert_eq!(copy.top, laid.top);
         assert_eq!(copy.trees, laid.data.join("worktrees"));
         assert_eq!(copy.common, Some(laid.project.join(".git")));
+        assert_eq!(copy.own, Some(laid.project.join(".git/worktrees/task-1")));
         assert_eq!(OwnCopy::find(&laid.project, &laid.data), None);
         assert_eq!(
             OwnCopy::find(&laid.data.join("worktrees"), &laid.data),

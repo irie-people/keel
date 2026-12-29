@@ -575,6 +575,11 @@ impl OllamaProvider {
         self
     }
 
+    /// The server it asks, as [`OllamaProvider::new`] settled it.
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
     fn default_info(&self, model: &str) -> ModelInfo {
         ModelInfo {
             id: model.to_string(),
