@@ -60,6 +60,11 @@ on the same model.
 - "Always" at a prompt allows the whole tool for the session; it should allow
   the command that was asked about.
 - A project's machine-local Claude Code settings file is not read.
+- A rule that closes a folder by its full path, inside the project, can be got
+  round by a command that renames the folder above it. Bare names (`secrets`,
+  `.env`) and anything outside the project cannot.
+- `ps`, `git init` and `git config` do not run in the sandbox (setuid, and a
+  config that can name programs to run); they need `unsandboxed`.
 - The sandbox is macOS only. Elsewhere every command asks.
 - A vague task sends a local model searching: one session made 38 calls before
   it asked what was meant. The loop should notice and ask sooner.

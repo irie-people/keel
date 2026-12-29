@@ -653,6 +653,9 @@ mod tests {
             "sh -c 'cat ../closed/key'",
             "echo x > .git/hooks/pre-commit",
             "mkdir .claude",
+            "mv .git .gitx",
+            "launchctl submit -l keel.test -- /usr/bin/true",
+            "printf x | pbcopy",
         ] {
             let out = sh(command).await;
             assert!(out.is_error, "{command}: {}", out.text_content());

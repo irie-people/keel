@@ -9,6 +9,23 @@ use std::process::Stdio;
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
+/// The system services a build or a script needs: users and groups, the log,
+/// notifications, temp folders, file events, certificates, network settings.
+const SERVICES: &[&str] = &[
+    "com.apple.system.opendirectoryd.libinfo",
+    "com.apple.system.opendirectoryd.membership",
+    "com.apple.system.logger",
+    "com.apple.system.notification_center",
+    "com.apple.logd",
+    "com.apple.diagnosticd",
+    "com.apple.bsd.dirhelper",
+    "com.apple.FSEvents",
+    "com.apple.trustd",
+    "com.apple.trustd.agent",
+    "com.apple.SystemConfiguration.configd",
+    "com.apple.SystemConfiguration.DNSConfiguration",
+];
+
 /// What sandboxed commands may touch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sandbox {
@@ -73,21 +90,27 @@ impl Sandbox {
         // Files that run or grant something later: not for a command to change.
         p.push_str("(deny file-write* (regex #\"/[.]git/(hooks|config)(/.*)?$\"))\n");
         p.push_str("(deny file-write* (regex #\"/[.](claude|keel)(/.*)?$\"))\n");
+        // Nor may the repository be moved aside, changed and moved back.
+        p.push_str("(deny file-write-unlink (regex #\"/[.]git$\"))\n");
         for r in &self.unwritable {
             let _ = writeln!(p, "(deny file-write* (regex #\"{r}\"))");
         }
         for r in &self.unreadable {
             let _ = writeln!(p, "(deny file-read* file-write* (regex #\"{r}\"))");
         }
-        // Another program must not be asked to do what the command may not:
-        // no Apple events, no opening of apps. Unix sockets (tmux, ssh-agent,
+        // No other program may be asked to do what the command may not: system
+        // services are closed but for these, so `open`, Apple events, the
+        // keychain and launchd do not answer. Unix sockets (tmux, ssh-agent,
         // Docker) go with the network.
-        p.push_str("(deny appleevent-send)\n");
-        p.push_str(
-            "(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\") \
-             (global-name \"com.apple.coreservices.appleevents\") \
-             (global-name \"com.apple.lsd.open\"))\n",
-        );
+        p.push_str("(deny appleevent-send)\n(deny job-creation)\n(deny mach-lookup)\n");
+        p.push_str("(allow mach-lookup");
+        for service in SERVICES {
+            let _ = write!(p, " (global-name \"{service}\")");
+        }
+        if self.network {
+            p.push_str(" (global-name \"com.apple.dnssd.service\")");
+        }
+        p.push_str(")\n");
         if !self.network {
             p.push_str(
                 "(deny network*)\n\
