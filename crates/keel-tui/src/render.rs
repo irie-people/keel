@@ -509,20 +509,34 @@ pub fn turn_line(
         TurnEnd::Stopped => (mark::NOTE, Role::Warning, "Stopped by a hook"),
     };
     let took = fmt_duration_ms(took.as_millis().try_into().unwrap_or(u64::MAX));
-    let mut details = vec![format!("in {took}")];
-    if budget.window > 0 {
-        details.push(format!("memory {}", gauge(budget.fraction())));
-    }
-    match cost {
-        Some(Usd::ZERO) => details.push("free".to_string()),
-        Some(cost) => details.push(cost.to_string()),
-        None => {}
-    }
+    let took = format!("in {took}");
+    let cost = cost.map(|cost| match cost {
+        Usd::ZERO => "free".to_string(),
+        cost => cost.to_string(),
+    });
+    let known = budget.window > 0;
+    let bar = known.then(|| format!("memory {}", gauge(budget.fraction())));
+    let share = known.then(|| format!("memory {:.0}%", budget.fraction() * 100.0));
+    // As much as one row holds: the bar goes first, then the rest.
+    let room = console.measure().saturating_sub(MARGIN.len() + 2);
+    let details = [
+        vec![Some(&took), bar.as_ref(), cost.as_ref()],
+        vec![Some(&took), share.as_ref(), cost.as_ref()],
+        vec![Some(&took), share.as_ref()],
+        vec![Some(&took)],
+    ]
+    .into_iter()
+    .map(|parts| {
+        let parts: Vec<&str> = parts.into_iter().flatten().map(String::as_str).collect();
+        parts.join(" · ")
+    })
+    .find(|details| crate::layout::width(words) + 1 + crate::layout::width(details) <= room)
+    .unwrap_or_else(|| took.clone());
     format!(
         "{MARGIN}{} {} {}",
         console.paint(role, sign),
         console.paint(role, words),
-        console.paint(Role::Quiet, &details.join(" · "))
+        console.paint(Role::Quiet, &details)
     )
 }
 
@@ -638,6 +652,26 @@ mod tests {
             &console.recorded()[under_the_turn..],
             format!("{note}{note}")
         );
+    }
+
+    #[test]
+    fn the_line_under_a_turn_keeps_to_one_row() {
+        let line = |width| {
+            turn_line(
+                &Console::recording(width, false),
+                &TurnEnd::Completed,
+                Duration::from_millis(1_300),
+                &ContextBudget::new(3_000, 100_000),
+                Some(Usd::ZERO),
+            )
+        };
+        assert_eq!(line(80), "  ✓ Done in 1.3s · memory ▱▱▱▱▱▱▱▱▱▱ 3% · free");
+        assert_eq!(line(46), "  ✓ Done in 1.3s · memory 3% · free");
+        assert_eq!(line(32), "  ✓ Done in 1.3s · memory 3%");
+        assert_eq!(line(20), "  ✓ Done in 1.3s");
+        for width in 20..90 {
+            assert!(crate::layout::width(&line(width)) < width, "{width}");
+        }
     }
 
     #[test]
