@@ -924,7 +924,39 @@ async fn interrupt_during_stream_drops_partial_and_next_turn_passes_the_check() 
     assert_eq!(out.text, "fresh answer");
     let last = h.p.requests().pop().unwrap();
     let texts: Vec<String> = last.messages.iter().map(Message::text).collect();
-    assert_eq!(texts, ["one", "two", "three"]);
+    // Between two prompts it says that the first was stopped.
+    let stopped = &texts[1];
+    assert!(stopped.starts_with("[keel] The turn was stopped here"));
+    assert_eq!(texts, ["one", stopped, "two", stopped, "three"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_prompt_after_a_stopped_turn_says_so() {
+    let mut h = setup().start().await;
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    h.s.run_turn("one".into(), InputOrigin::Terminal, cancel)
+        .await
+        .unwrap();
+    // Also when the session is opened again before the next prompt.
+    let mut h = h.resume_with(setup()).await;
+    h.p.push_text("ok");
+    h.p.push_text("ok");
+    h.turn("two").await;
+    h.turn("three").await;
+    let texts = |h: &H| -> Vec<String> {
+        let sent = h.p.requests().pop().unwrap().messages;
+        sent.iter().map(Message::text).collect()
+    };
+    let said = texts(&h);
+    assert!(said[1].contains("stopped here"), "{said:?}");
+    assert_eq!(said[2..], ["two", "ok", "three"]);
+
+    // Going back to before the stopped prompt takes the word on it along.
+    h.s.rewind(h.said()[0].0, false).await.unwrap();
+    h.p.push_text("ok");
+    h.turn("four").await;
+    assert_eq!(texts(&h), ["four"]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -210,6 +210,8 @@ pub struct AgentSession {
     /// The user was told that files may not come back.
     pub(crate) checkpoint_warned: bool,
     pub(crate) closed: bool,
+    /// The last prompt's turn was interrupted, and no prompt came since.
+    pub(crate) cut_short: bool,
     /// The last turn's hooks, when they run past its end.
     pub(crate) afterwards: Option<Afterwards>,
     /// The context the last reply used (its input plus its output) and the
@@ -263,6 +265,7 @@ impl AgentSession {
             stop_first: None,
             checkpoint_warned: false,
             closed: false,
+            cut_short: false,
             afterwards: None,
             last_usage: None,
             session_usage: Usage::default(),

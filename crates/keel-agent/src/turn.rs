@@ -17,6 +17,11 @@ use keel_core::provider::{ModelResponse, ProviderError, StopReason, Usage};
 use keel_core::store::StoreError;
 use std::time::Duration;
 
+/// What stands between an interrupted turn and the next prompt.
+const STOPPED_HERE: &str = "[keel] The turn was stopped here, before you had finished. What was \
+asked above is cancelled. The next message is a new one: do only what it asks, and take the work \
+above up again only if it says so.";
+
 /// Compactions one turn may make.
 const MAX_COMPACTIONS: u32 = 2;
 /// Times a `pause_turn` reply is sent back before the turn gives up.
@@ -105,6 +110,7 @@ impl AgentSession {
             })
             .await?;
         self.turns += 1;
+        self.cut_short |= reason == TurnEnd::Interrupted;
         self.fire_over(&reason, t.stopped_at_stop, t.failure);
         Ok(TurnOutcome {
             reason,
@@ -139,6 +145,18 @@ impl AgentSession {
             PromptCheck::Stopped => return Ok(Some(TurnEnd::Stopped)),
             PromptCheck::Interrupted => return Ok(Some(TurnEnd::Interrupted)),
         };
+        // Without a word on it, a model that finds two prompts in a row does
+        // the first one too, which the user has just stopped. The word goes
+        // between them, in a message of its own: many a server hands the model
+        // the two as one.
+        if self.cut_short && self.messages.last().is_some_and(|m| m.role == Role::User) {
+            self.record(EventKind::UserMessage {
+                message: Message::user(STOPPED_HERE),
+                origin: InputOrigin::Loop,
+            })
+            .await?;
+        }
+        self.cut_short = false;
         // What came too late for the last turn was said before this prompt,
         // so it goes before it: the prompt is the newest word.
         if self.take_inbox(cancel).await? == News::Stopped {

@@ -3,7 +3,7 @@
 
 use crate::session::{AgentError, AgentSession};
 use crate::turn::TurnState;
-use keel_core::event::{self, Event, EventKind, InputOrigin};
+use keel_core::event::{self, Event, EventKind, InputOrigin, TurnEnd};
 use keel_core::ids::{CheckpointId, Seq};
 use keel_core::store::StoreError;
 use keel_core::{CancellationToken, RewindReport};
@@ -105,6 +105,11 @@ impl AgentSession {
             .map_or(0, |i| i + 1);
         let kept: Vec<Event> = in_force[since..].iter().map(|e| (*e).clone()).collect();
         self.messages = event::transcript(&kept);
+        self.cut_short = in_force.iter().fold(false, |cut, e| match &e.kind {
+            EventKind::UserMessage { .. } => false,
+            EventKind::TurnEnded { reason, .. } => cut || *reason == TurnEnd::Interrupted,
+            _ => cut,
+        });
         self.last_usage = None;
     }
 }
