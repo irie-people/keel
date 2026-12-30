@@ -133,8 +133,19 @@ The APIs of htmd 0.6.1 and reqwest 0.13.5 were read in their published source.
 
 ## keel-checkpoint
 
-No web page. The `git help` pages of git 2.56.1: `git`, `update-index`,
-`update-ref`, `check-ignore`, `checkout-index`, `config` and `gitattributes`.
+| URL | Read | Used for |
+| --- | --- | --- |
+| <https://git-scm.com/docs/gitignore> | 2026-12-29 | The ignore rules, which keel reads itself |
+| <https://git-scm.com/docs/git-fast-import> | 2026-12-29 | Storing files: marks, `--done`, `--depth` |
+| <https://docs.rs/rustix/1.1.6/rustix/fs/> | 2026-12-29 | Reaching a file from an open folder, never through a link |
+
+Also the `git help` pages of git 2.56.1: `git`, `update-index`, `update-ref`,
+`check-ignore`, `checkout-index`, `config` and `gitattributes`. And the sources
+of three crates keel builds on, for how a rule line is matched and a name is
+composed: `ignore` 0.4.35, `globset` 0.4.22 and `icu_normalizer` 2.4.0.
+
+How git itself behaves was found by running git 2.54.0 and 2.56.1 on made-up
+folders. None of git's own code was read.
 
 ## keel-policy
 
