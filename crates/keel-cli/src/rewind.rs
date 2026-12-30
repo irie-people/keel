@@ -91,7 +91,8 @@ pub fn pick<'a>(targets: &'a [Target], number: &str) -> Result<&'a Target, Strin
 }
 
 /// What a rewind did to the files, in a few words; `None` when it touched
-/// none. The session itself tells of each file it could not put back.
+/// none and left none. What it left is named by [`RewindReport::told`]: a
+/// session says those lines itself, an undo without one prints them.
 pub fn files_line(report: &RewindReport) -> Option<String> {
     let mut parts = Vec::new();
     if !report.restored.is_empty() {
@@ -106,10 +107,19 @@ pub fn files_line(report: &RewindReport) -> Option<String> {
             show::count(report.removed.len(), "file", "files")
         ));
     }
-    if !report.skipped.is_empty() {
-        parts.push(format!(
-            "{} left as they are",
-            show::count(report.skipped.len(), "file", "files")
+    let (files, folders) = report.left();
+    if !files.is_empty() {
+        parts.push(show::count(
+            files.len(),
+            "file left as it is",
+            "files left as they are",
+        ));
+    }
+    if !folders.is_empty() {
+        parts.push(show::count(
+            folders.len(),
+            "folder left as it is",
+            "folders left as they are",
         ));
     }
     if parts.is_empty() {
@@ -200,6 +210,27 @@ mod tests {
         assert_eq!(
             files_line(&report).as_deref(),
             Some("2 files put back, 1 file removed")
+        );
+    }
+
+    #[test]
+    fn the_files_line_tells_files_that_were_left_from_folders() {
+        let report = RewindReport {
+            restored: vec!["a".into()],
+            skipped: vec!["inner/".into(), "locked.txt".into(), "odd/".into()],
+            ..RewindReport::default()
+        };
+        assert_eq!(
+            files_line(&report).as_deref(),
+            Some("1 file put back, 1 file left as it is, 2 folders left as they are")
+        );
+        let only_a_folder = RewindReport {
+            skipped: vec!["inner/".into()],
+            ..RewindReport::default()
+        };
+        assert_eq!(
+            files_line(&only_a_folder).as_deref(),
+            Some("1 folder left as it is")
         );
     }
 }

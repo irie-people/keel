@@ -150,9 +150,19 @@ async fn a_checkpoint_is_taken_before_a_child_that_edits() {
     assert_eq!(cps.restored(), [CheckpointId("cp-1".into())]);
 }
 
-/// Checkpoints switched off, or a restore that leaves a file behind.
+/// Checkpoints switched off, or a restore that leaves something behind.
 struct Partly {
     enabled: bool,
+    skipped: &'static [&'static str],
+}
+
+impl Partly {
+    fn leaving(skipped: &'static [&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            enabled: true,
+            skipped,
+        })
+    }
 }
 
 #[keel_core::async_trait]
@@ -166,7 +176,7 @@ impl Checkpointer for Partly {
     }
     async fn restore(&self, _: &CheckpointId) -> Result<RewindReport, CheckpointError> {
         Ok(RewindReport {
-            skipped: vec!["locked.txt".into()],
+            skipped: self.skipped.iter().map(PathBuf::from).collect(),
             ..RewindReport::default()
         })
     }
@@ -181,7 +191,11 @@ impl Checkpointer for Partly {
 
 #[tokio::test(start_paused = true)]
 async fn checkpoints_that_are_off_are_neither_taken_nor_missed() {
-    let mut h = writing(Arc::new(Partly { enabled: false })).start().await;
+    let off = Partly {
+        enabled: false,
+        skipped: &[],
+    };
+    let mut h = writing(Arc::new(off)).start().await;
     h.write_turn("one").await;
     assert!(h.warnings().is_empty());
     assert!(!h.kinds().contains(&"checkpoint_taken"));
@@ -189,11 +203,28 @@ async fn checkpoints_that_are_off_are_neither_taken_nor_missed() {
 
 #[tokio::test(start_paused = true)]
 async fn a_file_that_could_not_be_put_back_is_told() {
-    let mut h = writing(Arc::new(Partly { enabled: true })).start().await;
+    let mut h = writing(Partly::leaving(&["locked.txt"])).start().await;
     h.write_turn("one").await;
     let report = h.s.rewind(h.seq_of("one"), true).await.unwrap();
     assert_eq!(report.skipped, [PathBuf::from("locked.txt")]);
-    assert_eq!(h.warnings(), ["locked.txt could not be put back"]);
+    assert_eq!(h.warnings(), ["left as it is: locked.txt"]);
+}
+
+/// A folder the checkpoint never held is not a file that failed: it is said
+/// in a line of its own, and many are one line, not one each.
+#[tokio::test(start_paused = true)]
+async fn folders_without_a_copy_are_told_in_one_line() {
+    let left = &["inner/", "locked.txt", "vendor/lib/"];
+    let mut h = writing(Partly::leaving(left)).start().await;
+    h.write_turn("one").await;
+    h.s.rewind(h.seq_of("one"), true).await.unwrap();
+    assert_eq!(
+        h.warnings(),
+        [
+            "left as it is: locked.txt",
+            "left as they are, the checkpoint has no copy of them: inner/, vendor/lib/",
+        ]
+    );
 }
 
 #[tokio::test(start_paused = true)]

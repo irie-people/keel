@@ -68,9 +68,8 @@ impl AgentSession {
                 Some(id) => {
                     report = self.deps.checkpoints.restore(&id).await?;
                     restored = true;
-                    for path in &report.skipped {
-                        self.log
-                            .warn(format!("{} could not be put back", path.display()));
+                    for line in report.told() {
+                        self.log.warn(line);
                     }
                 }
                 None => self.log.warn(

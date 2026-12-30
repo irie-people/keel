@@ -273,6 +273,9 @@ async fn undo(factory: &Arc<Factory>, meta: &SessionMeta, id: CheckpointId) -> a
         &config.checkpoints,
     );
     let report = checkpoints.restore(&id).await?;
+    for line in report.told() {
+        tell(&line);
+    }
     let short = meta.id.short();
     let mut lines = vec![format!(
         "files: {}",

@@ -50,6 +50,12 @@ pub fn fail(console: &Console, words: &str) {
     signed(console, mark::FAILED, Role::Needs, words);
 }
 
+/// `! words`: something to know before going on, as a session's own warnings
+/// are drawn.
+pub fn warn(console: &Console, words: &str) {
+    signed(console, "!", Role::Warning, words);
+}
+
 /// `✓ words`: something was done.
 pub fn good(console: &Console, words: &str) {
     signed(console, mark::DONE, Role::Good, words);

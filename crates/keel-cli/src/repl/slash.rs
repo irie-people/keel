@@ -470,6 +470,9 @@ impl Repl<'_> {
         };
         match self.extras.checkpoints.restore(&id).await {
             Ok(report) => {
+                for line in report.told() {
+                    show::warn(console, &line);
+                }
                 let line = rewind::files_line(&report)
                     .unwrap_or_else(|| "nothing had changed".to_string());
                 show::good(
